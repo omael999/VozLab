@@ -1,6 +1,11 @@
 package com.vozlab.app;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.media.audiofx.NoiseSuppressor;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
@@ -19,13 +24,19 @@ public final class LiveEngine {
     public static final int SR = Dsp.SR, BLOCK = 256;
     public static final int MODE_FX = 0, MODE_TALKBOX = 1, MODE_VOCODER = 2;
 
-    public interface Level { void on(float in, float out); }
+    public interface Level { void on(float in, float out, boolean howl); }
 
     public volatile Params params = new Params();
     public volatile int mode = MODE_FX, wave = 0, bands = 20, order = 28, bpm = 110;
     public volatile boolean[] chord = new boolean[128];
     public volatile Song loop;
     public volatile double volume = 1, noise = 0.15, transpose = 0;
+    /** Modo bocina: cancelación de eco del sistema, solo efectos básicos y antipitido. */
+    public volatile boolean speaker;
+    private AudioManager am;
+    private int oldMode;
+    private AcousticEchoCanceler aec;
+    private NoiseSuppressor ns;
 
     private volatile boolean running, recording;
     private Thread th;
@@ -34,23 +45,40 @@ public final class LiveEngine {
     public boolean isRunning() { return running; }
 
     @SuppressLint("MissingPermission")
-    public boolean start(Level cb) {
+    public boolean start(Context ctx, Level cb) {
+        final boolean spk = speaker;
         int minIn = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
         int minOut = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
         if (minIn <= 0 || minOut <= 0) return false;
         AudioRecord ar;
         try {
-            ar = new AudioRecord(MediaRecorder.AudioSource.MIC, SR, AudioFormat.CHANNEL_IN_MONO,
+            ar = new AudioRecord(spk ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.MIC,
+                    SR, AudioFormat.CHANNEL_IN_MONO,
                     AudioFormat.ENCODING_PCM_16BIT, Math.max(minIn, BLOCK * 8));
         } catch (Exception e) {
             return false;
         }
         if (ar.getState() != AudioRecord.STATE_INITIALIZED) { ar.release(); return false; }
+        if (spk) {
+            // El cancelador de eco usa lo que suena por la bocina como referencia y lo resta del micrófono.
+            try {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = AcousticEchoCanceler.create(ar.getAudioSessionId());
+                    if (aec != null) aec.setEnabled(true);
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(ar.getAudioSessionId());
+                    if (ns != null) ns.setEnabled(true);
+                }
+            } catch (Exception ignored) { }
+            routeToSpeaker(ctx, true);
+        }
         AudioTrack at;
         try {
             AudioTrack.Builder b = new AudioTrack.Builder()
-                    .setAudioAttributes(new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(spk ? AudioAttributes.USAGE_VOICE_COMMUNICATION : AudioAttributes.USAGE_MEDIA)
+                            .setContentType(spk ? AudioAttributes.CONTENT_TYPE_SPEECH : AudioAttributes.CONTENT_TYPE_MUSIC).build())
                     .setAudioFormat(new AudioFormat.Builder().setSampleRate(SR)
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
@@ -59,7 +87,9 @@ public final class LiveEngine {
             if (Build.VERSION.SDK_INT >= 26) b.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
             at = b.build();
         } catch (Exception e) {
+            releaseFx();
             ar.release();
+            if (spk) routeToSpeaker(ctx, false);
             return false;
         }
         running = true;
@@ -72,6 +102,40 @@ public final class LiveEngine {
         running = false;
         try { if (th != null) th.join(1000); } catch (InterruptedException ignored) { }
         th = null;
+        releaseFx();
+        if (am != null) routeToSpeaker(null, false);
+    }
+
+    private void releaseFx() {
+        try { if (aec != null) aec.release(); } catch (Exception ignored) { }
+        try { if (ns != null) ns.release(); } catch (Exception ignored) { }
+        aec = null;
+        ns = null;
+    }
+
+    public boolean hasEchoCanceller() { return aec != null; }
+
+    /** Modo llamada con altavoz: así funciona la cancelación de eco y el sonido sale por la bocina. */
+    private void routeToSpeaker(Context ctx, boolean on) {
+        try {
+            if (on) {
+                am = (AudioManager) ctx.getSystemService(Context.AUDIO_SERVICE);
+                oldMode = am.getMode();
+                am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                boolean done = false;
+                if (Build.VERSION.SDK_INT >= 31) {
+                    for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                        if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { done = am.setCommunicationDevice(d); break; }
+                    }
+                }
+                if (!done) am.setSpeakerphoneOn(true);
+            } else if (am != null) {
+                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice();
+                else am.setSpeakerphoneOn(false);
+                am.setMode(oldMode);
+                am = null;
+            }
+        } catch (Exception ignored) { }
     }
 
     public void startRec() { rec = new AudioIO.FloatList(); recording = true; }
@@ -95,8 +159,12 @@ public final class LiveEngine {
         short[] in = new short[BLOCK], out = new short[BLOCK];
         boolean[] on = new boolean[128];
         long t = 0;
-        double agc = 0.03, gate = 0, fast = 0;
+        double agc = 0.03, gate = 0, fast = 0, duckSm = 1;
         int meter = 0;
+        boolean howl = false;
+        AntiHowl ah = new AntiHowl();
+        final boolean spk = speaker;
+        final double gateThr = spk ? 0.006 : 0.0025, maxGain = spk ? 3 : 8;
         try {
             ar.startRecording();
             at.play();
@@ -104,8 +172,9 @@ public final class LiveEngine {
             while (running) {
                 int n = ar.read(in, 0, BLOCK);
                 if (n <= 0) continue;
-                int m = mode;
+                int m = spk ? MODE_FX : mode;
                 fx.begin(params);
+                if (spk) fx.basicOnly();
                 if (m != MODE_FX) {
                     Song lp = loop;
                     if (lp != null && !lp.notes.isEmpty()) {
@@ -121,15 +190,15 @@ public final class LiveEngine {
                     if (m == MODE_VOCODER && (voc == null || voc.bands != bands)) voc = new StreamVocoder(bands);
                 }
                 double si = 0, so = 0;
-                float vol = (float) volume;
+                float vol = (float) (spk ? Math.min(volume, 0.7) : volume);
                 for (int i = 0; i < n; i++) {
                     float s = in[i] / 32768f;
                     si += s * s;
                     double a = Math.abs(s);
                     fast = fast * 0.995 + a * 0.005;
-                    gate += ((fast > 0.0025 ? 1 : 0) - gate) * 0.003;
+                    gate += ((fast > gateThr ? 1 : 0) - gate) * 0.003;
                     agc = agc * 0.9995 + a * 0.0005;
-                    double g = Math.max(1, Math.min(8, 0.08 / (agc + 1e-4)));
+                    double g = Math.max(1, Math.min(maxGain, 0.08 / (agc + 1e-4)));
                     s = (float) (s * g * gate);
                     float y;
                     if (m == MODE_FX) {
@@ -141,13 +210,21 @@ public final class LiveEngine {
                     }
                     y = (float) Math.tanh(y * vol);
                     so += y * y;
+                    if (spk) { duckSm += (ah.duck - duckSm) * 0.002; y *= (float) duckSm; }
                     out[i] = AudioIO.toShort(y);
                     AudioIO.FloatList r = rec;
                     if (recording && r != null) r.add(y);
                 }
                 at.write(out, 0, n);
                 t += n;
-                if (cb != null && ++meter % 6 == 0) cb.on((float) Math.sqrt(si / n), (float) Math.sqrt(so / n));
+                if (spk) {
+                    // Antipitido: la voz hace pausas; un acople suena fuerte sin parar. Si pasa, se baja el volumen.
+                    if (ah.block(Math.sqrt(so / n) / Math.max(duckSm, 1e-3), n)) howl = true;
+                }
+                if (cb != null && ++meter % 6 == 0) {
+                    cb.on((float) Math.sqrt(si / n), (float) (Math.sqrt(so / n) * duckSm), howl);
+                    howl = false;
+                }
             }
         } catch (Exception ignored) {
         } finally {
@@ -300,6 +377,9 @@ public final class LiveEngine {
             if (revMix > 0.001) rev.setSize(v[I_REVSIZE]);
         }
 
+        /** Bocina: sin eco, reverberación ni coro (alargarían el sonido y el micrófono lo volvería a captar). */
+        void basicOnly() { echoMix = 0; revMix = 0; chorus = 0; }
+
         float sample(float s) {
             double time = (double) t / SR;
             t++;
@@ -421,6 +501,29 @@ public final class LiveEngine {
         boolean[] m = new boolean[128];
         for (int p : CHORDS[idx]) m[p] = true;
         return m;
+    }
+
+    /**
+     * Antipitido: la voz hace pausas; un acople suena fuerte sin parar. Si el nivel (antes de bajar el
+     * volumen) se mantiene alto 0,8 s sin ninguna pausa, se baja el volumen a la mitad; luego se recupera despacio.
+     */
+    static final class AntiHowl {
+        double duck = 1, ceiling = 1;
+        int loudRun, quiet;
+
+        boolean block(double level, int n) {
+            if (level > 0.3) { loudRun += n; quiet = 0; }
+            else if ((quiet += n) > SR * 0.06) loudRun = 0; // una pausa de la voz reinicia la cuenta
+            if (loudRun > SR * 0.8) {
+                ceiling = Math.min(ceiling, duck * 0.7); // recuerda el volumen al que hubo acople
+                duck = Math.max(0.08, duck * 0.5);
+                loudRun = SR / 2; // si sigue el pitido, se vuelve a bajar en 0,3 s
+                return true;
+            }
+            ceiling += (1 - ceiling) * 0.00008; // el límite se olvida en un par de minutos
+            if (loudRun == 0) duck += (ceiling - duck) * 0.0015; // recupera despacio y solo tras una pausa
+            return false;
+        }
     }
 
     /** Para Cantar (sin conexión): talkbox sobre una voz ya grabada. */

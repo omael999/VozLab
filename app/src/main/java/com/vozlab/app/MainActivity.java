@@ -12,6 +12,7 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -31,6 +32,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -154,7 +156,22 @@ public class MainActivity extends Activity {
     int liveMode, chordIdx, liveWave, liveOrder = 28, liveBands = 20;
     double liveVol = 1, liveNoise = 0.15, liveTranspose = 0;
     Button liveBtn, liveRecBtn;
-    LinearLayout liveModeRow, liveFxRow, chordRow, liveWaveRow, liveSynthPanel;
+    LinearLayout liveModeRow, liveFxRow, chordRow, liveWaveRow, liveSynthPanel, outRow;
+    TextView speakerNote, liveModeHead;
+    boolean liveSpeaker;
+
+    // talkbox en la boca
+    final MouthSynth mouth = new MouthSynth();
+    int mouthOct, mouthKey, mouthTone;
+    boolean mouthLatch;
+    final ArrayList<TextView> pads = new ArrayList<>();
+    final ArrayList<int[]> padNotes = new ArrayList<>();
+    LinearLayout mouthToneRow;
+    TextView mouthKeyLabel;
+    Button mouthRecBtn;
+    AudioIO.Recorder mouthRec;
+    WaveView mouthWave;
+    float[] mouthOut;
     WaveView liveWaveV;
     float[] liveOut;
 
@@ -246,11 +263,14 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         if (live != null) stopLive(); // el micrófono no puede seguir en segundo plano
+        stopMouth();
+        if (mouthRec != null) stopMouthRec();
     }
 
     @Override
     protected void onDestroy() {
         if (live != null) live.stop();
+        mouth.stop();
         player.stop();
         preview.stop();
         if (recorder != null) recorder.stop();
@@ -270,7 +290,38 @@ public class MainActivity extends Activity {
         barPlay.setText(i == T_LIVE ? liveLabel() : PLAY_LABEL[i]);
         barStatus.setText(statusOf[i].getText());
         if (i == T_TALK) updateSyllables();
+        setFullScreen(i == T_LIVE);
         prefs.edit().putInt("tab", i).apply();
+    }
+
+    boolean immersive;
+
+    /**
+     * Pantalla completa en «En vivo», como en un video: se ocultan los botones de Android
+     * y aparecen un momento al deslizar hacia arriba desde el borde.
+     */
+    void setFullScreen(boolean on) {
+        immersive = on;
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController c = getWindow().getInsetsController();
+            if (c == null) return;
+            if (on) {
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(WindowInsets.Type.systemBars());
+            } else {
+                c.show(WindowInsets.Type.systemBars());
+            }
+        } else {
+            View d = getWindow().getDecorView();
+            d.setSystemUiVisibility(on ? View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_FULLSCREEN : 0);
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus && immersive) setFullScreen(true);
     }
 
     void setStatus(int t, CharSequence s) {
@@ -1133,14 +1184,26 @@ public class MainActivity extends Activity {
         LinearLayout p = page();
 
         LinearLayout c0 = card(p, "Tu voz en vivo");
-        c0.addView(hint("Habla y escucha tu voz transformada al momento. Usa audífonos: con el altavoz el micrófono "
-                + "se oye a sí mismo y pita (acople). Los audífonos con cable tienen menos retraso que los Bluetooth."));
+        c0.addView(hint("Habla y escucha tu voz transformada al momento. Con audífonos funciona todo; los de cable tienen "
+                + "menos retraso que los Bluetooth. Con la bocina solo sirve para cosas básicas.\n"
+                + "En esta pestaña los botones de Android se ocultan; desliza hacia arriba desde el borde para verlos."));
+        c0.addView(subhead("Salida"));
+        outRow = scrollRow(c0);
+        speakerNote = text("Modo bocina: solo es para cosas básicas al momento, como cambiar el tono, robot, teléfono "
+                + "o radio. El eco, la reverberación, el coro, el talkbox y el vocoder se apagan para evitar el pitido. "
+                + "Habla cerca del micrófono y con el volumen a la mitad; si aun así se oye un pitido, la app baja el "
+                + "volumen sola.", 14, AMBER, false);
+        speakerNote.setLineSpacing(dp(2), 1f);
+        speakerNote.setPadding(dp(12), dp(10), dp(12), dp(10));
+        speakerNote.setBackground(rounded(0x22FFC145, dp(12)));
+        c0.addView(speakerNote);
         liveBtn = button("● Iniciar en vivo", ACCENT, Color.WHITE, v -> toggleLive());
         c0.addView(wide(liveBtn));
         statusOf[T_LIVE] = text("Detenido", 14, MUTED, false);
         statusOf[T_LIVE].setPadding(0, dp(10), 0, 0);
         c0.addView(statusOf[T_LIVE]);
-        c0.addView(subhead("Modo"));
+        liveModeHead = subhead("Modo");
+        c0.addView(liveModeHead);
         liveModeRow = scrollRow(c0);
         liveRecBtn = button("● Grabar lo que suena", FIELD, INK, v -> toggleLiveRec());
         c0.addView(row(liveRecBtn));
@@ -1156,6 +1219,8 @@ public class MainActivity extends Activity {
                     setFxInput(liveOut);
                     showTab(T_FX);
                 })));
+
+        buildMouth(p);
 
         liveSynthPanel = card(p, "Sintetizador (talkbox y vocoder)");
         liveSynthPanel.addView(hint("Habla mientras suena el acorde: tu boca le da forma al sintetizador. "
@@ -1195,13 +1260,23 @@ public class MainActivity extends Activity {
     }
 
     void updateLiveUi() {
+        choice(outRow, new String[]{"Audífonos (todo)", "Bocina (básico)"}, liveSpeaker ? 1 : 0, i -> {
+            boolean spk = i == 1;
+            if (spk == liveSpeaker) return;
+            liveSpeaker = spk;
+            updateLiveUi();
+            if (live != null) { stopLive(); startLive(); } // la salida cambia: hay que reabrir el audio
+        });
+        speakerNote.setVisibility(liveSpeaker ? View.VISIBLE : View.GONE);
+        liveModeHead.setVisibility(liveSpeaker ? View.GONE : View.VISIBLE);
+        ((View) liveModeRow.getParent()).setVisibility(liveSpeaker ? View.GONE : View.VISIBLE);
         choice(liveModeRow, new String[]{"Efectos", "Talkbox", "Vocoder"}, liveMode, i -> { liveMode = i; pushLive(); updateLiveUi(); });
         String[] ch = new String[LiveEngine.CHORD_NAMES.length + 1];
         System.arraycopy(LiveEngine.CHORD_NAMES, 0, ch, 0, LiveEngine.CHORD_NAMES.length);
         ch[ch.length - 1] = "Canción del piano roll";
         choice(chordRow, ch, chordIdx, i -> { chordIdx = i; pushLive(); });
         choice(liveWaveRow, new String[]{"Sierra", "Cuadrada", "Coro"}, liveWave, i -> { liveWave = i; pushLive(); });
-        liveSynthPanel.setVisibility(liveMode == 0 ? View.GONE : View.VISIBLE);
+        liveSynthPanel.setVisibility(liveMode == 0 || liveSpeaker ? View.GONE : View.VISIBLE);
         refreshLiveFx();
     }
 
@@ -1226,7 +1301,8 @@ public class MainActivity extends Activity {
         LiveEngine e = live;
         if (e == null) return;
         e.params = liveParams;
-        e.mode = liveMode;
+        e.speaker = liveSpeaker;
+        e.mode = liveSpeaker ? LiveEngine.MODE_FX : liveMode;
         e.wave = liveWave;
         e.order = liveOrder;
         e.bands = liveBands;
@@ -1256,13 +1332,14 @@ public class MainActivity extends Activity {
     }
 
     void startLive() {
+        stopMouth();
         player.stop();
         preview.stop();
         stopPlayhead();
         LiveEngine e = new LiveEngine();
         live = e;
         pushLive();
-        if (!e.start((in, out) -> ui.post(() -> showLiveLevel(in, out)))) {
+        if (!e.start(this, (in, out, howl) -> ui.post(() -> showLiveLevel(in, out, howl)))) {
             live = null;
             toast("No se pudo abrir el micrófono o el altavoz");
             return;
@@ -1271,7 +1348,9 @@ public class MainActivity extends Activity {
         liveBtn.setText("■ Detener en vivo");
         liveBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(RED, dp(14)), null));
         if (tab == T_LIVE) barPlay.setText(liveLabel());
-        setStatus(T_LIVE, "En vivo: habla…");
+        setStatus(T_LIVE, !liveSpeaker ? "En vivo: habla…"
+                : e.hasEchoCanceller() ? "En vivo con bocina (cancelación de eco activa): habla cerca del micrófono…"
+                : "En vivo con bocina. Tu teléfono no tiene cancelación de eco: mantén el volumen bajo.");
     }
 
     void stopLive() {
@@ -1302,11 +1381,177 @@ public class MainActivity extends Activity {
         toast("Grabado: " + secs(liveOut));
     }
 
-    void showLiveLevel(float in, float out) {
+    long howlUntil;
+
+    void showLiveLevel(float in, float out, boolean howl) {
         if (live == null) return;
+        if (howl) howlUntil = SystemClock.uptimeMillis() + 2500;
         StringBuilder m = new StringBuilder(live.isRecording() ? "● Grabando  " : "En vivo  ");
         m.append("entrada ").append(meter(in)).append("  salida ").append(meter(out));
+        if (SystemClock.uptimeMillis() < howlUntil) m.append("  · pitido: bajé el volumen");
         setStatus(T_LIVE, m);
+    }
+
+    // ================================================================== talkbox en la boca
+
+    static final String[] SCALE_NAMES = {"Do", "Re", "Mi", "Fa", "Sol", "La", "Si", "Do"};
+    static final int[] SCALE = {0, 2, 4, 5, 7, 9, 11, 12};
+    static final String[] CHORD_PADS = {"Do", "Fa", "Sol", "La m"};
+    static final int[][] CHORD_OFFS = {{0, 4, 7}, {5, 9, 12}, {7, 11, 14}, {9, 12, 16}};
+    static final String[] KEYS_ES = {"Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"};
+
+    void buildMouth(LinearLayout p) {
+        LinearLayout c = card(p, "Talkbox en la boca (con la bocina)");
+        c.addView(hint("Como el talkbox de verdad: la app toca un sintetizador por la bocina y tu boca le da forma.\n"
+                + "1. Quita los audífonos y sube el volumen a más de la mitad.\n"
+                + "2. Pon la bocina del teléfono (la de abajo) pegada a tus labios, apuntando hacia dentro de la boca.\n"
+                + "3. Mantén pulsada una nota y mueve la boca como si hablaras, pero sin usar la voz. Empieza con "
+                + "«gua-gua-gua» y luego prueba palabras.\n"
+                + "No uses un volumen muy alto: el sonido llega directo a tus oídos."));
+        c.addView(subhead("Notas (mantén pulsado)"));
+        LinearLayout r1 = new LinearLayout(this), r2 = new LinearLayout(this), r3 = new LinearLayout(this);
+        for (int i = 0; i < 8; i++) addPad(i < 4 ? r1 : r2, SCALE_NAMES[i], new int[]{SCALE[i]});
+        c.addView(r1);
+        c.addView(r2);
+        c.addView(subhead("Acordes"));
+        for (int i = 0; i < 4; i++) addPad(r3, CHORD_PADS[i], CHORD_OFFS[i]);
+        c.addView(r3);
+        c.addView(check("Mantener: un toque enciende la nota y otro la apaga", false, (b, on) -> {
+            mouthLatch = on;
+            if (!on) { mouth.releaseAll(); paintPads(); }
+        }));
+        c.addView(subhead("Sonido"));
+        mouthToneRow = scrollRow(c);
+        choice(mouthToneRow, MouthSynth.TONES, mouthTone, i -> { mouthTone = i; mouth.tone = i; });
+        mouthKeyLabel = text("", 14, INK, false);
+        mouthKeyLabel.setPadding(0, dp(10), 0, 0);
+        c.addView(mouthKeyLabel);
+        c.addView(row(
+                button("▼ Octava", FIELD, INK, v -> { mouthOct = Math.max(-2, mouthOct - 1); mouthRetune(); }),
+                button("▲ Octava", FIELD, INK, v -> { mouthOct = Math.min(2, mouthOct + 1); mouthRetune(); })));
+        c.addView(row(
+                button("Tono −", FIELD, INK, v -> { mouthKey = (mouthKey + 11) % 12; mouthRetune(); }),
+                button("Tono +", FIELD, INK, v -> { mouthKey = (mouthKey + 1) % 12; mouthRetune(); })));
+        new Slider(c, "Vibrato", "semitonos", 0, 1, 0.25, 2, v -> v < 0.01, v -> mouth.vibrato = v);
+        new Slider(c, "Volumen", "", 0.2, 1.5, 0.9, 2, null, v -> mouth.volume = v);
+        c.addView(subhead("Grabar el resultado (opcional)"));
+        c.addView(hint("Graba con el micrófono mientras tocas. La app usa el micrófono de arriba si tu teléfono lo permite; "
+                + "para que se oiga mejor, graba con otro teléfono o con audífonos de micrófono cerca de tu boca."));
+        mouthRecBtn = button("● Grabar", FIELD, INK, v -> toggleMouthRec());
+        c.addView(row(mouthRecBtn, button("■ Silencio", FIELD, INK, v -> { mouth.releaseAll(); paintPads(); })));
+        mouthWave = wave(TEAL);
+        mouthWave.setEmptyText("Aquí aparece tu grabación");
+        c.addView(mouthWave, waveLp());
+        c.addView(row(
+                button("Guardar WAV", FIELD, INK, v -> {
+                    if (mouthOut == null || mouthOut.length == 0) toast("Primero graba algo"); else saveWav(mouthOut, "VozLab_talkbox");
+                }),
+                button("Mandar a Efectos", FIELD, INK, v -> {
+                    if (mouthOut == null || mouthOut.length == 0) { toast("Primero graba algo"); return; }
+                    setFxInput(mouthOut);
+                    showTab(T_FX);
+                })));
+        mouthRetune();
+    }
+
+    int mouthBase() { return 60 + mouthOct * 12 + mouthKey; }
+
+    void addPad(LinearLayout row, String label, int[] offs) {
+        TextView t = text(label, 18, INK, true);
+        t.setGravity(Gravity.CENTER);
+        t.setBackground(rounded(FIELD, dp(14)));
+        final int idx = pads.size();
+        pads.add(t);
+        padNotes.add(offs);
+        t.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    padDown(idx);
+                    return true;
+                case android.view.MotionEvent.ACTION_UP:
+                case android.view.MotionEvent.ACTION_CANCEL:
+                    if (!mouthLatch) padUp(idx);
+                    return true;
+                default:
+                    return true;
+            }
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(64), 1f);
+        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        row.addView(t, lp);
+    }
+
+    void padDown(int idx) {
+        if (live != null) stopLive();
+        if (!mouth.isRunning() && !mouth.start()) { toast("No se pudo usar la bocina"); return; }
+        mouth.tone = mouthTone;
+        int base = mouthBase();
+        boolean wasOn = mouth.isOn(base + padNotes.get(idx)[0]);
+        if (mouthLatch && wasOn) { for (int o : padNotes.get(idx)) mouth.release(base + o); }
+        else for (int o : padNotes.get(idx)) mouth.press(base + o);
+        paintPads();
+    }
+
+    void padUp(int idx) {
+        int base = mouthBase();
+        for (int o : padNotes.get(idx)) mouth.release(base + o);
+        paintPads();
+    }
+
+    void paintPads() {
+        int base = mouthBase();
+        for (int i = 0; i < pads.size(); i++) {
+            boolean on = true;
+            for (int o : padNotes.get(i)) on &= mouth.isOn(base + o);
+            pads.get(i).setBackground(rounded(on ? ACCENT : FIELD, dp(14)));
+            pads.get(i).setTextColor(on ? Color.WHITE : INK);
+        }
+    }
+
+    void mouthRetune() {
+        mouth.releaseAll();
+        paintPads();
+        mouthKeyLabel.setText("Tonalidad: " + KEYS_ES[mouthKey] + " · octava " + (mouthBase() / 12 - 1));
+        for (int i = 0; i < 8; i++) pads.get(i).setText(KEYS_ES[(mouthKey + SCALE[i]) % 12]);
+    }
+
+    void stopMouth() {
+        if (mouth.isRunning()) mouth.stop();
+        if (!pads.isEmpty()) paintPads();
+    }
+
+    void toggleMouthRec() {
+        if (mouthRec != null) { stopMouthRec(); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingTarget = 4;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERM);
+            return;
+        }
+        startMouthRec();
+    }
+
+    void startMouthRec() {
+        if (live != null) stopLive();
+        AudioIO.Recorder r = new AudioIO.Recorder(MediaRecorder.AudioSource.CAMCORDER);
+        if (!r.start(null)) { toast("No se pudo abrir el micrófono"); return; }
+        mouthRec = r;
+        mouthRecBtn.setText("■ Parar grabación");
+        mouthRecBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(RED, dp(14)), null));
+    }
+
+    void stopMouthRec() {
+        AudioIO.Recorder r = mouthRec;
+        mouthRec = null;
+        mouthRecBtn.setText("● Grabar");
+        mouthRecBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(FIELD, dp(14)), null));
+        worker.execute(() -> {
+            float[] x = AudioIO.trim(r.stop());
+            ui.post(() -> {
+                mouthOut = x;
+                mouthWave.setData(x);
+                toast("Grabado: " + secs(x));
+            });
+        });
     }
 
     static String meter(float rms) {
@@ -1493,7 +1738,9 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(req, perms, res);
         if (req != REQ_PERM) return;
         if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
-            if (pendingTarget == 3) startLive(); else startRecord(pendingTarget);
+            if (pendingTarget == 3) startLive();
+            else if (pendingTarget == 4) startMouthRec();
+            else startRecord(pendingTarget);
         }
         else toast("Sin permiso de micrófono no se puede grabar");
     }

@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Para mandar el modo en vivo a la bocina con cancelación de eco -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
     <!-- Para encontrar el motor de texto a voz del teléfono (Android 11+) -->
     <queries>

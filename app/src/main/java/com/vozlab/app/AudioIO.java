@@ -56,7 +56,13 @@ public final class AudioIO {
     public interface Level { void onLevel(float rms); }
 
     public static final class Recorder {
+        private final int source;
         private AudioRecord rec;
+
+        public Recorder() { this(MediaRecorder.AudioSource.MIC); }
+
+        /** CAMCORDER suele usar el micrófono de arriba/atrás (lejos de la bocina de abajo). */
+        public Recorder(int source) { this.source = source; }
         private volatile boolean running;
         private Thread th;
         private final List<short[]> chunks = new ArrayList<>();
@@ -65,13 +71,19 @@ public final class AudioIO {
         public boolean start(Level cb) {
             int min = AudioRecord.getMinBufferSize(SR, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
             if (min <= 0) return false;
-            try {
-                rec = new AudioRecord(MediaRecorder.AudioSource.MIC, SR, AudioFormat.CHANNEL_IN_MONO,
-                        AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, SR));
-            } catch (Exception e) {
-                return false;
+            for (int src : new int[]{source, MediaRecorder.AudioSource.MIC}) {
+                try {
+                    rec = new AudioRecord(src, SR, AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT, Math.max(min * 2, SR));
+                } catch (Exception e) {
+                    rec = null;
+                    continue;
+                }
+                if (rec.getState() == AudioRecord.STATE_INITIALIZED) break;
+                rec.release();
+                rec = null;
             }
-            if (rec.getState() != AudioRecord.STATE_INITIALIZED) { rec.release(); rec = null; return false; }
+            if (rec == null) return false;
             synchronized (chunks) { chunks.clear(); }
             running = true;
             rec.startRecording();

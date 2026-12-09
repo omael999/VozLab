@@ -9,6 +9,9 @@ App Android (Java, sin librerías externas) para:
 - **Cantar**: piano roll con dos modos. *Vocaloid* canta la letra con tus sílabas (vibrato, portamento, timbre). *Vocoder* convierte una voz en un sintetizador que toca tus notas o acordes.
 - **Talkbox**: la envolvente de la voz (predicción lineal, LPC) moldea un sintetizador, como el tubo de los talkbox clásicos. En «Cantar» y en vivo.
 - **En vivo**: micrófono → efectos → audífonos al instante, con los mismos efectos, más talkbox y vocoder con acordes; puedes grabar lo que suena.
+- **En vivo con bocina (básico)**: cancelación de eco del sistema, solo efectos básicos y antipitido automático.
+- **Talkbox en la boca**: la app toca un sintetizador por la bocina; lo pegas a tu boca y la forma de tu boca crea las palabras. Teclas de escala y acordes, 5 sonidos, vibrato, modo mantener.
+- **Pantalla completa en «En vivo»**: los botones de Android se ocultan y aparecen al deslizar hacia arriba.
 - **Barra fija**: botón para escuchar al momento en cualquier pestaña y opción «Al soltar» para oír cada cambio en cuanto sueltas un control.
 - **Banco de sílabas**: graba tandas («ma me mi mo mu») y la app las corta sola en los silencios; también importa audios ya grabados o un .zip de WAV.
 
