@@ -14,11 +14,26 @@ android {
         versionName '1.0'
     }
 
+    // Clave fija: el flujo de GitHub la descifra si existe el secreto KEYSTORE_PASS.
+    def ksFile = System.getenv("KEYSTORE_FILE")
+    def ksPass = System.getenv("KEYSTORE_PASS")
+    def fixedKey = ksFile != null && ksPass != null && file(ksFile).exists()
+
+    signingConfigs {
+        if (fixedKey) {
+            fixed {
+                storeFile file(ksFile)
+                storePassword ksPass
+                keyAlias 'vozlab'
+                keyPassword ksPass
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
-            // Firmado con la clave de depuración para poder instalarlo directamente.
-            signingConfig signingConfigs.debug
+            signingConfig fixedKey ? signingConfigs.fixed : signingConfigs.debug
         }
     }
 

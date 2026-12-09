@@ -29,6 +29,7 @@ import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.view.WindowInsets;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
@@ -69,9 +70,11 @@ public class MainActivity extends Activity {
     static final int BG = 0xFF101117, CARD = 0xFF1A1C25, FIELD = 0xFF262935, INK = 0xFFEDEEF3, MUTED = 0xFF9A9FB2,
             ACCENT = 0xFFFF5A36, TEAL = 0xFF2FD3A0, AMBER = 0xFFFFC145, RED = 0xFFFF4D5E, DARK_TEXT = 0xFF06241A;
     static final int REQ_PERM = 10, REQ_FX_FILE = 11, REQ_CUT_FILE = 12, REQ_ZIP = 13, REQ_TXT = 14;
-    static final int T_FX = 0, T_TALK = 1, T_SING = 2, T_BANK = 3;
+    static final int T_FX = 0, T_TALK = 1, T_SING = 2, T_LIVE = 3, T_BANK = 4;
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
-    static final String[] PLAY_LABEL = {"▶ Escuchar efecto", "▶ Hablar", "▶ Cantar", "▶ Probar mis sílabas"};
+    static final String[] PLAY_LABEL = {"▶ Escuchar efecto", "▶ Hablar", "▶ Cantar", "● Iniciar en vivo", "▶ Probar mis sílabas"};
+    static final String[] LIVE_KEYS = {"pitch", "ringHz", "ringMix", "drive", "bits", "hold", "noise", "vibRate", "vibDepth",
+            "chorus", "tremRate", "tremDepth", "hp", "lp", "echoMs", "echoFb", "echoMix", "revMix", "revSize"};
 
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService worker = Executors.newSingleThreadExecutor();
@@ -89,9 +92,9 @@ public class MainActivity extends Activity {
     Button barPlay;
     CheckBox autoBox;
     TextView barStatus;
-    final TextView[] statusOf = new TextView[4];
-    final View[] pages = new View[4];
-    final TextView[] tabs = new TextView[4];
+    final TextView[] statusOf = new TextView[5];
+    final View[] pages = new View[5];
+    final TextView[] tabs = new TextView[5];
 
     // efectos
     final Params params = new Params();
@@ -139,6 +142,22 @@ public class MainActivity extends Activity {
     long songStartMs;
     final Runnable lyricUpdater = this::computeLyrics;
 
+    Slider bandsSlider, orderSlider;
+    TextView vocTitle;
+
+    // en vivo
+    LiveEngine live;
+    final Params liveParams = new Params();
+    String liveFxName = "Normal";
+    final ArrayList<Slider> liveSliders = new ArrayList<>();
+    final int[] liveIdx = new int[LIVE_KEYS.length];
+    int liveMode, chordIdx, liveWave, liveOrder = 28, liveBands = 20;
+    double liveVol = 1, liveNoise = 0.15, liveTranspose = 0;
+    Button liveBtn, liveRecBtn;
+    LinearLayout liveModeRow, liveFxRow, chordRow, liveWaveRow, liveSynthPanel;
+    WaveView liveWaveV;
+    float[] liveOut;
+
     // sílabas
     EditText bankTokens;
     TextView bankHeader;
@@ -170,15 +189,16 @@ public class MainActivity extends Activity {
 
         LinearLayout tabRow = new LinearLayout(this);
         tabRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        String[] names = {"Efectos", "Hablar", "Cantar", "Sílabas"};
-        for (int i = 0; i < 4; i++) {
+        String[] names = {"Efectos", "Hablar", "Cantar", "En vivo", "Sílabas"};
+        for (int i = 0; i < 5; i++) {
             final int idx = i;
-            TextView tb = text(names[i], 14, INK, true);
+            TextView tb = text(names[i], 13, INK, true);
             tb.setGravity(Gravity.CENTER);
             tb.setPadding(dp(2), dp(10), dp(2), dp(10));
             tb.setOnClickListener(v -> showTab(idx));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-            lp.setMargins(dp(3), 0, dp(3), 0);
+            lp.setMargins(dp(2), 0, dp(2), 0);
+            tb.setSingleLine(true);
             tabRow.addView(tb, lp);
             tabs[i] = tb;
         }
@@ -191,6 +211,7 @@ public class MainActivity extends Activity {
         pages[T_FX] = buildFx();
         pages[T_TALK] = buildTalk();
         pages[T_SING] = buildSing();
+        pages[T_LIVE] = buildLive();
         pages[T_BANK] = buildBank();
         suppress = false;
         for (View p : pages) frame.addView(p);
@@ -222,7 +243,14 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        if (live != null) stopLive(); // el micrófono no puede seguir en segundo plano
+    }
+
+    @Override
     protected void onDestroy() {
+        if (live != null) live.stop();
         player.stop();
         preview.stop();
         if (recorder != null) recorder.stop();
@@ -232,14 +260,14 @@ public class MainActivity extends Activity {
     }
 
     void showTab(int i) {
-        if (i < 0 || i > 3) i = 0;
+        if (i < 0 || i > 4) i = 0;
         tab = i;
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 5; k++) {
             pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
             tabs[k].setBackground(rounded(k == i ? ACCENT : FIELD, dp(14)));
             tabs[k].setTextColor(k == i ? Color.WHITE : MUTED);
         }
-        barPlay.setText(PLAY_LABEL[i]);
+        barPlay.setText(i == T_LIVE ? liveLabel() : PLAY_LABEL[i]);
         barStatus.setText(statusOf[i].getText());
         if (i == T_TALK) updateSyllables();
         prefs.edit().putInt("tab", i).apply();
@@ -279,6 +307,7 @@ public class MainActivity extends Activity {
     }
 
     void stopAll() {
+        if (tab == T_LIVE && live != null) stopLive();
         player.stop();
         preview.stop();
         stopPlayhead();
@@ -297,12 +326,13 @@ public class MainActivity extends Activity {
                 break;
             case T_TALK: speak(-1); break;
             case T_SING: sing(); break;
+            case T_LIVE: toggleLive(); break;
             default: speak(Voices.SYLLABLES); break;
         }
     }
 
     void onSliderReleased() {
-        if (!suppress && autoBox.isChecked()) previewCurrent(false);
+        if (!suppress && tab != T_LIVE && autoBox.isChecked()) previewCurrent(false);
     }
 
     // ================================================================== pestaña Efectos
@@ -877,15 +907,21 @@ public class MainActivity extends Activity {
         singSliders.add(new Slider(vocaloidPanel, "Timbre (formantes)", "×", 0.7, 1.4, 1, 2, null, v -> ss.formant = v));
 
         vocoderPanel = card(p, "Vocoder");
+        vocTitle = (TextView) vocoderPanel.getChildAt(0);
         vocoderPanel.addView(hint("Tu voz controla un sintetizador que toca las notas del piano roll. Pon acordes para "
-                + "el clásico sonido robótico musical."));
+                + "el sonido robótico musical."));
         vocoderPanel.addView(subhead("Voz que se robotiza"));
         srcRow = scrollRow(vocoderPanel);
         vocoderPanel.addView(subhead("Sonido del sintetizador"));
         waveRow = scrollRow(vocoderPanel);
-        singSliders.add(new Slider(vocoderPanel, "Bandas (más = más claro)", "", 8, 32, 20, 0, null, v -> ss.bands = (int) Math.round(v)) {
+        bandsSlider = new Slider(vocoderPanel, "Bandas (más = más claro)", "", 8, 32, 20, 0, null, v -> ss.bands = (int) Math.round(v)) {
             @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
-        });
+        };
+        singSliders.add(bandsSlider);
+        orderSlider = new Slider(vocoderPanel, "Detalle de la boca (talkbox)", "", 8, 48, 28, 0, null, v -> ss.order = (int) Math.round(v)) {
+            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
+        };
+        singSliders.add(orderSlider);
         singSliders.add(new Slider(vocoderPanel, "Ruido para las consonantes", "", 0, 1, 0.25, 2, null, v -> ss.noise = v));
         singSliders.add(new Slider(vocoderPanel, "Mezclar voz original", "", 0, 0.6, 0, 2, null, v -> ss.dry = v));
 
@@ -922,7 +958,7 @@ public class MainActivity extends Activity {
     }
 
     void updateSingUi() {
-        choice(modeRow, new String[]{"Vocaloid: canta con letra", "Vocoder: voz robótica musical"}, singMode, i -> {
+        choice(modeRow, new String[]{"Vocaloid: canta con letra", "Vocoder: voz robótica musical", "Talkbox: el sinte habla"}, singMode, i -> {
             singMode = i;
             prefs.edit().putInt("singMode", i).apply();
             updateSingUi();
@@ -936,11 +972,17 @@ public class MainActivity extends Activity {
         roll.noteLen = LENS[lenIdx];
         roll.mono = singMode == 0;
         vocaloidPanel.setVisibility(singMode == 0 ? View.VISIBLE : View.GONE);
-        vocoderPanel.setVisibility(singMode == 1 ? View.VISIBLE : View.GONE);
+        vocoderPanel.setVisibility(singMode >= 1 ? View.VISIBLE : View.GONE);
+        bandsSlider.visible(singMode == 1);
+        orderSlider.visible(singMode == 2);
+        vocTitle.setText(singMode == 2 ? "Talkbox" : "Vocoder");
         singHint.setText(singMode == 0
                 ? "Escribe la letra, dibuja la melodía y la app la canta con tus sílabas (una nota a la vez)."
-                : "Usa una voz grabada (pestaña Efectos) o generada (pestaña Hablar) y la convierte en un sintetizador "
-                + "que canta las notas. Puedes poner acordes.");
+                : singMode == 1
+                ? "Usa una voz grabada (pestaña Efectos) o generada (pestaña Hablar) y la convierte en un sintetizador "
+                + "que canta las notas. Puedes poner acordes."
+                : "Como el tubo que usaban Roger Troutman o Daft Punk: la forma de tu boca, sacada de la voz, moldea "
+                + "un sintetizador que toca las notas. Suena a guitarra o sinte que habla.");
         computeLyrics();
     }
 
@@ -987,7 +1029,7 @@ public class MainActivity extends Activity {
         List<Song.Note> ns = song.sorted();
         int k = 0;
         for (Song.Note n : ns) {
-            if (singMode == 1) n.shown = PianoRollView.name(n.pitch);
+            if (singMode >= 1) n.shown = PianoRollView.name(n.pitch);
             else if (!n.lyric.isEmpty()) n.shown = n.lyric;
             else n.shown = k < syl.size() ? syl.get(k) : "a";
             if (n.lyric.isEmpty()) k++;
@@ -1026,22 +1068,23 @@ public class MainActivity extends Activity {
         final Song copy = Song.fromJson(song.toJson());
         final Singer.Settings s = new Singer.Settings();
         s.bpm = ss.bpm; s.bands = ss.bands; s.wave = ss.wave; s.transpose = ss.transpose; s.vibrato = ss.vibrato;
-        s.portaMs = ss.portaMs; s.formant = ss.formant; s.noise = ss.noise; s.dry = ss.dry;
+        s.portaMs = ss.portaMs; s.formant = ss.formant; s.noise = ss.noise; s.dry = ss.dry; s.order = ss.order;
         final Params fx = singFx.isChecked() ? params.copy() : null;
         final int mode = singMode;
         final float[] mod = vocSource == 0 ? fxIn : loqOut;
-        if (mode == 1 && mod == null) {
+        if (mode >= 1 && mod == null) {
             setStatus(T_SING, vocSource == 0 ? "Primero graba o importa una voz en la pestaña Efectos."
                     : "Primero genera una voz en la pestaña Hablar.");
             return;
         }
         final int gen = ++singGen;
         stopAll();
-        setStatus(T_SING, mode == 0 ? "Cantando…" : "Aplicando vocoder…");
+        setStatus(T_SING, mode == 0 ? "Cantando…" : mode == 1 ? "Aplicando vocoder…" : "Aplicando talkbox…");
         worker.execute(() -> {
             if (gen != singGen) return;
             try {
-                float[] y = mode == 0 ? Singer.sing(copy, lyr, bank, s) : Singer.vocode(mod, copy, s);
+                float[] y = mode == 0 ? Singer.sing(copy, lyr, bank, s)
+                        : mode == 1 ? Singer.vocode(mod, copy, s) : LiveEngine.talkboxOffline(mod, copy, s, s.order);
                 if (gen != singGen) return;
                 if (fx != null && y.length > 0) y = Dsp.process(y, fx);
                 final float[] out = y;
@@ -1082,6 +1125,196 @@ public class MainActivity extends Activity {
     void stopPlayhead() {
         playingSong = false;
         if (roll != null) { roll.playhead = -1; roll.invalidate(); }
+    }
+
+    // ================================================================== pestaña En vivo
+
+    View buildLive() {
+        LinearLayout p = page();
+
+        LinearLayout c0 = card(p, "Tu voz en vivo");
+        c0.addView(hint("Habla y escucha tu voz transformada al momento. Usa audífonos: con el altavoz el micrófono "
+                + "se oye a sí mismo y pita (acople). Los audífonos con cable tienen menos retraso que los Bluetooth."));
+        liveBtn = button("● Iniciar en vivo", ACCENT, Color.WHITE, v -> toggleLive());
+        c0.addView(wide(liveBtn));
+        statusOf[T_LIVE] = text("Detenido", 14, MUTED, false);
+        statusOf[T_LIVE].setPadding(0, dp(10), 0, 0);
+        c0.addView(statusOf[T_LIVE]);
+        c0.addView(subhead("Modo"));
+        liveModeRow = scrollRow(c0);
+        liveRecBtn = button("● Grabar lo que suena", FIELD, INK, v -> toggleLiveRec());
+        c0.addView(row(liveRecBtn));
+        liveWaveV = wave(TEAL);
+        liveWaveV.setEmptyText("Aquí aparece lo que grabes en vivo");
+        c0.addView(liveWaveV, waveLp());
+        c0.addView(row(
+                button("Guardar WAV", FIELD, INK, v -> {
+                    if (liveOut == null || liveOut.length == 0) toast("Primero graba algo en vivo"); else saveWav(liveOut, "VozLab_envivo");
+                }),
+                button("Mandar a Efectos", FIELD, INK, v -> {
+                    if (liveOut == null || liveOut.length == 0) { toast("Primero graba algo en vivo"); return; }
+                    setFxInput(liveOut);
+                    showTab(T_FX);
+                })));
+
+        liveSynthPanel = card(p, "Sintetizador (talkbox y vocoder)");
+        liveSynthPanel.addView(hint("Habla mientras suena el acorde: tu boca le da forma al sintetizador. "
+                + "Cambia de acorde mientras hablas para «cantar»."));
+        liveSynthPanel.addView(subhead("Acorde"));
+        chordRow = scrollRow(liveSynthPanel);
+        liveSynthPanel.addView(subhead("Sonido"));
+        liveWaveRow = scrollRow(liveSynthPanel);
+        new Slider(liveSynthPanel, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> { liveTranspose = v; pushLive(); });
+        new Slider(liveSynthPanel, "Ruido para las consonantes", "", 0, 1, 0.15, 2, null, v -> { liveNoise = v; pushLive(); });
+        new Slider(liveSynthPanel, "Detalle de la boca (talkbox)", "", 8, 48, 28, 0, null, v -> { liveOrder = (int) Math.round(v); pushLive(); }) {
+            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
+        };
+        new Slider(liveSynthPanel, "Bandas (vocoder)", "", 8, 32, 20, 0, null, v -> { liveBands = (int) Math.round(v); pushLive(); }) {
+            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
+        };
+
+        LinearLayout c2 = card(p, "Efecto en vivo");
+        c2.addView(hint("Los cambios se oyen al instante. El timbre, la velocidad y el tono fijo solo existen fuera de vivo."));
+        liveFxRow = scrollRow(c2);
+        String group = "";
+        for (int i = 0; i < LIVE_KEYS.length; i++) {
+            final int k = Params.idx(LIVE_KEYS[i]);
+            liveIdx[i] = k;
+            Params.Def d = Params.DEFS[k];
+            if (!d.group.equals(group)) { group = d.group; c2.addView(subhead(group)); }
+            liveSliders.add(new Slider(c2, d.label, d.unit, d.min, d.max, d.def, d.decimals, offFor(d.key), v -> {
+                liveParams.v[k] = v;
+                if (!suppress && liveFxName != null) { liveFxName = null; refreshLiveFx(); }
+            }));
+        }
+        new Slider(c2, "Volumen", "", 0.3, 2, 1, 2, null, v -> { liveVol = v; pushLive(); });
+        c2.addView(wide(button("↺ Restablecer efecto en vivo", FIELD, INK, v -> applyLiveFx("Normal", new Params()))));
+
+        updateLiveUi();
+        return p;
+    }
+
+    void updateLiveUi() {
+        choice(liveModeRow, new String[]{"Efectos", "Talkbox", "Vocoder"}, liveMode, i -> { liveMode = i; pushLive(); updateLiveUi(); });
+        String[] ch = new String[LiveEngine.CHORD_NAMES.length + 1];
+        System.arraycopy(LiveEngine.CHORD_NAMES, 0, ch, 0, LiveEngine.CHORD_NAMES.length);
+        ch[ch.length - 1] = "Canción del piano roll";
+        choice(chordRow, ch, chordIdx, i -> { chordIdx = i; pushLive(); });
+        choice(liveWaveRow, new String[]{"Sierra", "Cuadrada", "Coro"}, liveWave, i -> { liveWave = i; pushLive(); });
+        liveSynthPanel.setVisibility(liveMode == 0 ? View.GONE : View.VISIBLE);
+        refreshLiveFx();
+    }
+
+    void refreshLiveFx() {
+        liveFxRow.removeAllViews();
+        for (Map.Entry<String, Params> e : allEffects().entrySet()) {
+            String name = e.getKey();
+            liveFxRow.addView(chip(name, name.equals(liveFxName), v -> applyLiveFx(name, e.getValue()), null));
+        }
+    }
+
+    void applyLiveFx(String name, Params pp) {
+        boolean old = suppress;
+        suppress = true;
+        for (int i = 0; i < LIVE_KEYS.length; i++) liveSliders.get(i).set(pp.v[liveIdx[i]]);
+        suppress = old;
+        liveFxName = name;
+        refreshLiveFx();
+    }
+
+    void pushLive() {
+        LiveEngine e = live;
+        if (e == null) return;
+        e.params = liveParams;
+        e.mode = liveMode;
+        e.wave = liveWave;
+        e.order = liveOrder;
+        e.bands = liveBands;
+        e.volume = liveVol;
+        e.noise = liveNoise;
+        e.transpose = liveTranspose;
+        e.bpm = ss.bpm;
+        if (chordIdx >= LiveEngine.CHORD_NAMES.length) {
+            e.loop = Song.fromJson(song.toJson());
+        } else {
+            e.loop = null;
+            e.chord = LiveEngine.chordMask(chordIdx);
+        }
+    }
+
+    String liveLabel() { return live != null ? "■ Detener en vivo" : "● Iniciar en vivo"; }
+
+    void toggleLive() {
+        if (live != null) { stopLive(); return; }
+        if (recorder != null) { toast("Primero detén la grabación"); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            pendingTarget = 3;
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_PERM);
+            return;
+        }
+        startLive();
+    }
+
+    void startLive() {
+        player.stop();
+        preview.stop();
+        stopPlayhead();
+        LiveEngine e = new LiveEngine();
+        live = e;
+        pushLive();
+        if (!e.start((in, out) -> ui.post(() -> showLiveLevel(in, out)))) {
+            live = null;
+            toast("No se pudo abrir el micrófono o el altavoz");
+            return;
+        }
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        liveBtn.setText("■ Detener en vivo");
+        liveBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(RED, dp(14)), null));
+        if (tab == T_LIVE) barPlay.setText(liveLabel());
+        setStatus(T_LIVE, "En vivo: habla…");
+    }
+
+    void stopLive() {
+        LiveEngine e = live;
+        if (e == null) return;
+        if (e.isRecording()) finishLiveRec(e);
+        live = null;
+        e.stop();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        liveBtn.setText("● Iniciar en vivo");
+        liveBtn.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(ACCENT, dp(14)), null));
+        if (tab == T_LIVE) barPlay.setText(liveLabel());
+        setStatus(T_LIVE, "Detenido");
+    }
+
+    void toggleLiveRec() {
+        LiveEngine e = live;
+        if (e == null) { toast("Primero toca «Iniciar en vivo»"); return; }
+        if (e.isRecording()) { finishLiveRec(e); return; }
+        e.startRec();
+        liveRecBtn.setText("■ Parar grabación");
+    }
+
+    void finishLiveRec(LiveEngine e) {
+        liveOut = e.stopRec();
+        liveWaveV.setData(liveOut);
+        liveRecBtn.setText("● Grabar lo que suena");
+        toast("Grabado: " + secs(liveOut));
+    }
+
+    void showLiveLevel(float in, float out) {
+        if (live == null) return;
+        StringBuilder m = new StringBuilder(live.isRecording() ? "● Grabando  " : "En vivo  ");
+        m.append("entrada ").append(meter(in)).append("  salida ").append(meter(out));
+        setStatus(T_LIVE, m);
+    }
+
+    static String meter(float rms) {
+        double db = 20 * Math.log10(rms + 1e-6);
+        int bars = (int) Math.max(0, Math.min(8, (db + 54) / 54 * 8));
+        StringBuilder s = new StringBuilder();
+        for (int i = 0; i < 8; i++) s.append(i < bars ? '▮' : '▯');
+        return s.toString();
     }
 
     // ================================================================== pestaña Sílabas
@@ -1259,11 +1492,14 @@ public class MainActivity extends Activity {
     public void onRequestPermissionsResult(int req, String[] perms, int[] res) {
         super.onRequestPermissionsResult(req, perms, res);
         if (req != REQ_PERM) return;
-        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) startRecord(pendingTarget);
+        if (res.length > 0 && res[0] == PackageManager.PERMISSION_GRANTED) {
+            if (pendingTarget == 3) startLive(); else startRecord(pendingTarget);
+        }
         else toast("Sin permiso de micrófono no se puede grabar");
     }
 
     void startRecord(int target) {
+        if (live != null) stopLive();
         stopAll();
         AudioIO.Recorder r = new AudioIO.Recorder();
         if (!r.start(rms -> ui.post(() -> showLevel(rms)))) { toast("No se pudo abrir el micrófono"); return; }
@@ -1500,6 +1736,11 @@ public class MainActivity extends Activity {
         }
 
         void reset() { set(def); }
+
+        void visible(boolean v) {
+            label.setVisibility(v ? View.VISIBLE : View.GONE);
+            bar.setVisibility(v ? View.VISIBLE : View.GONE);
+        }
 
         void updateLabel() {
             String s;

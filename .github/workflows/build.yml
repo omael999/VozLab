@@ -20,7 +20,22 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v5
 
+      - name: Preparar clave de firma fija
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          if [ -n "$KEYSTORE_PASS" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in signing/vozlab.jks.enc \
+              -out "$RUNNER_TEMP/vozlab.jks" -pass env:KEYSTORE_PASS
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/vozlab.jks" >> "$GITHUB_ENV"
+            echo "Firmando con la clave fija"
+          else
+            echo "::warning::Falta el secreto KEYSTORE_PASS: se firma con clave temporal"
+          fi
+
       - name: Compilar
+        env:
+          KEYSTORE_PASS: ${{ secrets.KEYSTORE_PASS }}
         run: |
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
@@ -39,7 +54,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="v1.0.${{ github.run_number }}"
+          if [ -f "$RUNNER_TEMP/vozlab.jks" ]; then
+            FIRMA="Firmado con la clave fija: se instala encima de la versión anterior."
+          else
+            FIRMA="Firmado con clave temporal: desinstala la versión anterior antes de instalar."
+          fi
           gh release create "$TAG" VozLab.apk \
             --title "VozLab $TAG" \
-            --notes "APK compilado automáticamente desde ${{ github.sha }}." \
+            --notes "$FIRMA APK compilado automáticamente desde ${{ github.sha }}." \
             --latest

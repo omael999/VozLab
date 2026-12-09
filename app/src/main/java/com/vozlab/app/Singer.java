@@ -22,7 +22,7 @@ public final class Singer {
     static final int SR = Dsp.SR;
 
     public static final class Settings {
-        public int bpm = 110, bands = 20, wave = 0;
+        public int bpm = 110, bands = 20, wave = 0, order = 28;
         public double transpose = 0, vibrato = 0.35, portaMs = 60, formant = 1.0, noise = 0.25, dry = 0;
     }
 
