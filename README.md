@@ -1,6 +1,8 @@
 # VozLab
 
-App Android (Java, sin librerías externas) para:
+App Android (Java, sin librerías externas). La pantalla principal tiene tres pestañas (Efectos, Texto a voz y Sílabas) y una pestaña **Más** con herramientas aparte (Voces de audiolibro, Cantar con piano roll, Voz en vivo y Talkbox en la boca), cada una en su propia pantalla con instrucciones.
+
+Funciones:
 
 - **Efectos de voz**: graba o importa un audio y aplícale 19 efectos (ardilla, monstruo, demonio, robot, Dalek, alien, teléfono, radio, megáfono, cueva, bajo el agua, fantasma, locutor, 8 bits, reverso…). Cada efecto es una combinación de 22 controles ajustables y puedes guardar tus propias combinaciones como presets.
 - **Texto a voz con tus sílabas** (estilo Loquendo): grabas sílabas, la app separa el texto en sílabas, busca cada una en tu banco, les da entonación (preguntas, exclamaciones, sílaba tónica) y las une.

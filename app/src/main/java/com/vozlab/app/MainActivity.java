@@ -72,9 +72,13 @@ public class MainActivity extends Activity {
     static final int BG = 0xFF101117, CARD = 0xFF1A1C25, FIELD = 0xFF262935, INK = 0xFFEDEEF3, MUTED = 0xFF9A9FB2,
             ACCENT = 0xFFFF5A36, TEAL = 0xFF2FD3A0, AMBER = 0xFFFFC145, RED = 0xFFFF4D5E, DARK_TEXT = 0xFF06241A;
     static final int REQ_PERM = 10, REQ_FX_FILE = 11, REQ_CUT_FILE = 12, REQ_ZIP = 13, REQ_TXT = 14;
-    static final int T_FX = 0, T_TALK = 1, T_SING = 2, T_LIVE = 3, T_BANK = 4;
+    /** Pestañas principales (0-3) y herramientas aparte (4-7). */
+    static final int T_FX = 0, T_TALK = 1, T_BANK = 2, T_MORE = 3, T_BOOK = 4, T_SING = 5, T_LIVE = 6, T_MOUTH = 7, NP = 8;
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
-    static final String[] PLAY_LABEL = {"▶ Escuchar efecto", "▶ Hablar", "▶ Cantar", "● Iniciar en vivo", "▶ Probar mis sílabas"};
+    static final String[] PLAY_LABEL = {"▶ Escuchar efecto", "▶ Hablar", "▶ Probar mis sílabas", "",
+            "▶ Leer en voz alta", "▶ Cantar", "● Iniciar en vivo", ""};
+    static final String[] TOOL_TITLE = {"", "", "", "", "Voces de audiolibro", "Cantar con piano roll", "Voz en vivo",
+            "Talkbox en la boca"};
     static final String[] LIVE_KEYS = {"pitch", "ringHz", "ringMix", "drive", "bits", "hold", "noise", "vibRate", "vibDepth",
             "chorus", "tremRate", "tremDepth", "hp", "lp", "echoMs", "echoFb", "echoMix", "revMix", "revSize"};
 
@@ -88,19 +92,23 @@ public class MainActivity extends Activity {
     VoiceBank bank;
     SharedPreferences prefs;
     boolean suppress;
-    int fxGen, talkGen, singGen, playToken;
+    int fxGen, talkGen, bookGen, singGen, playToken;
 
-    // barra fija
+    // encabezado, pestañas y barra fija
+    TextView headTitle, headSub, backBtn;
+    LinearLayout tabRow;
+    View bar;
+    ScrollView scroller;
     Button barPlay;
     CheckBox autoBox;
     TextView barStatus;
-    final TextView[] statusOf = new TextView[5];
-    final View[] pages = new View[5];
-    final TextView[] tabs = new TextView[5];
+    final TextView[] statusOf = new TextView[NP];
+    final View[] pages = new View[NP];
+    final TextView[] tabs = new TextView[4];
 
     // efectos
     final Params params = new Params();
-    float[] fxIn, fxOut, loqOut, singOut;
+    float[] fxIn, fxOut, loqOut, bookOut, singOut;
     Params fxOutParams;
     String currentPreset = "Normal";
     WaveView fxInWave, fxOutWave;
@@ -109,22 +117,28 @@ public class MainActivity extends Activity {
     CheckBox reverseBox;
     final ArrayList<Slider> fxSliders = new ArrayList<>();
 
-    // hablar
+    // texto a voz (sílabas)
     final Loquendo.Settings ls = new Loquendo.Settings();
-    int engine = Voices.SYSTEM;
+    TextView loqSyl, loqSummary;
+    EditText loqText;
+    WaveView loqWave;
+    Slider tPitch, tSpeed, tExpr, tNatural, tGap, tXfade, tMono;
+    CheckBox fallbackBox, loqFx;
+    final Runnable sylUpdater = this::updateSyllables;
+
+    // voces de audiolibro
     String sysVoice, currentVoice, talkFxName = "Normal";
     Params talkFx = new Params();
+    double bookPitch = 0, bookSpeed = 1;
     SystemTts sys;
     final List<android.speech.tts.Voice> sysVoices = new ArrayList<>();
     Spinner voiceSpin;
     boolean spinInit;
-    TextView sysInfo, loqSyl, loqSummary;
-    LinearLayout voiceRow, talkFxRow, engineRow, sylPanel, sysPanel;
-    EditText loqText;
-    WaveView loqWave;
-    Slider tPitch, tSpeed, tExpr, tNatural, tGap, tXfade, tMono;
-    CheckBox fallbackBox;
-    final Runnable sylUpdater = this::updateSyllables;
+    TextView sysInfo;
+    LinearLayout voiceRow, talkFxRow;
+    EditText bookText;
+    WaveView bookWave;
+    Slider bPitch, bSpeed;
 
     // cantar
     Song song;
@@ -143,7 +157,6 @@ public class MainActivity extends Activity {
     boolean playingSong;
     long songStartMs;
     final Runnable lyricUpdater = this::computeLyrics;
-
     Slider bandsSlider, orderSlider;
     TextView vocTitle;
 
@@ -156,9 +169,11 @@ public class MainActivity extends Activity {
     int liveMode, chordIdx, liveWave, liveOrder = 28, liveBands = 20;
     double liveVol = 1, liveNoise = 0.15, liveTranspose = 0;
     Button liveBtn, liveRecBtn;
-    LinearLayout liveModeRow, liveFxRow, chordRow, liveWaveRow, liveSynthPanel, outRow;
-    TextView speakerNote, liveModeHead;
+    LinearLayout liveModeRow, liveFxRow, chordRow, liveWaveRow, liveSynthPanel, liveModeCard, outRow;
+    TextView speakerNote;
     boolean liveSpeaker;
+    WaveView liveWaveV;
+    float[] liveOut;
 
     // talkbox en la boca
     final MouthSynth mouth = new MouthSynth();
@@ -172,8 +187,6 @@ public class MainActivity extends Activity {
     AudioIO.Recorder mouthRec;
     WaveView mouthWave;
     float[] mouthOut;
-    WaveView liveWaveV;
-    float[] liveOut;
 
     // sílabas
     EditText bankTokens;
@@ -190,7 +203,6 @@ public class MainActivity extends Activity {
         bank = new VoiceBank(this);
         song = Song.fromJson(prefs.getString("song", Song.exampleMelody().toJson()));
         sysVoice = prefs.getString("sysVoice", null);
-        engine = prefs.getInt("engine", Voices.SYSTEM);
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(CARD);
 
@@ -198,43 +210,57 @@ public class MainActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
 
-        LinearLayout head = vertical();
-        head.setPadding(dp(20), dp(12), dp(20), dp(2));
-        head.addView(text("VozLab", 24, INK, true));
-        head.addView(text("Efectos, voces, canto y tus propias sílabas", 13, MUTED, false));
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(16), dp(12), dp(20), dp(2));
+        backBtn = text("‹ Volver", 16, ACCENT, true);
+        backBtn.setPadding(dp(4), dp(8), dp(14), dp(8));
+        backBtn.setOnClickListener(v -> showTab(T_MORE));
+        head.addView(backBtn);
+        LinearLayout titles = vertical();
+        headTitle = text("VozLab", 24, INK, true);
+        headSub = text("Sintetizador y cambiador de voz con tus propias sílabas", 13, MUTED, false);
+        titles.addView(headTitle);
+        titles.addView(headSub);
+        head.addView(titles, new LinearLayout.LayoutParams(0, WRAP, 1f));
         root.addView(head);
 
-        LinearLayout tabRow = new LinearLayout(this);
-        tabRow.setPadding(dp(10), dp(8), dp(10), dp(8));
-        String[] names = {"Efectos", "Hablar", "Cantar", "En vivo", "Sílabas"};
-        for (int i = 0; i < 5; i++) {
+        tabRow = new LinearLayout(this);
+        tabRow.setPadding(dp(12), dp(8), dp(12), dp(10));
+        String[] names = {"Efectos", "Texto a voz", "Sílabas", "Más"};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
-            TextView tb = text(names[i], 13, INK, true);
+            TextView tb = text(names[i], 14, INK, true);
             tb.setGravity(Gravity.CENTER);
-            tb.setPadding(dp(2), dp(10), dp(2), dp(10));
-            tb.setOnClickListener(v -> showTab(idx));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-            lp.setMargins(dp(2), 0, dp(2), 0);
             tb.setSingleLine(true);
+            tb.setPadding(dp(4), dp(11), dp(4), dp(11));
+            tb.setOnClickListener(v -> showTab(idx));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WRAP, i == 1 ? 1.4f : 1f);
+            lp.setMargins(dp(3), 0, dp(3), 0);
             tabRow.addView(tb, lp);
             tabs[i] = tb;
         }
         root.addView(tabRow);
 
-        ScrollView sv = new ScrollView(this);
-        sv.setFillViewport(true);
+        scroller = new ScrollView(this);
+        scroller.setFillViewport(true);
         FrameLayout frame = new FrameLayout(this);
         suppress = true;
         pages[T_FX] = buildFx();
         pages[T_TALK] = buildTalk();
+        pages[T_BANK] = buildBank();
+        pages[T_MORE] = buildMore();
+        pages[T_BOOK] = buildBook();
         pages[T_SING] = buildSing();
         pages[T_LIVE] = buildLive();
-        pages[T_BANK] = buildBank();
+        pages[T_MOUTH] = buildMouth();
         suppress = false;
+        for (int i = 0; i < NP; i++) if (statusOf[i] == null) statusOf[i] = new TextView(this);
         for (View p : pages) frame.addView(p);
-        sv.addView(frame);
-        root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
-        root.addView(buildBar());
+        scroller.addView(frame);
+        root.addView(scroller, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        bar = buildBar();
+        root.addView(bar);
 
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((v, ins) -> {
@@ -249,7 +275,6 @@ public class MainActivity extends Activity {
         refreshPresets();
         refreshVoices();
         refreshTalkFx();
-        updateEngineUi();
         refreshBank();
         updateSyllables();
         computeLyrics();
@@ -279,26 +304,44 @@ public class MainActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (tab >= T_BOOK) showTab(T_MORE);
+        else super.onBackPressed();
+    }
+
     void showTab(int i) {
-        if (i < 0 || i > 4) i = 0;
+        if (i < 0 || i >= NP) i = 0;
+        if (tab == T_LIVE && i != T_LIVE && live != null) stopLive();
+        if (tab == T_MOUTH && i != T_MOUTH) stopMouth();
         tab = i;
-        for (int k = 0; k < 5; k++) {
-            pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
-            tabs[k].setBackground(rounded(k == i ? ACCENT : FIELD, dp(14)));
-            tabs[k].setTextColor(k == i ? Color.WHITE : MUTED);
+        boolean tool = i >= T_BOOK;
+        for (int k = 0; k < NP; k++) pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
+        for (int k = 0; k < 4; k++) {
+            boolean sel = k == i || (tool && k == T_MORE);
+            tabs[k].setBackground(rounded(sel ? ACCENT : FIELD, dp(14)));
+            tabs[k].setTextColor(sel ? Color.WHITE : MUTED);
         }
+        tabRow.setVisibility(tool ? View.GONE : View.VISIBLE);
+        backBtn.setVisibility(tool ? View.VISIBLE : View.GONE);
+        headTitle.setText(tool ? TOOL_TITLE[i] : "VozLab");
+        headSub.setVisibility(tool ? View.GONE : View.VISIBLE);
+        bar.setVisibility(i == T_MORE || i == T_MOUTH ? View.GONE : View.VISIBLE);
         barPlay.setText(i == T_LIVE ? liveLabel() : PLAY_LABEL[i]);
+        autoBox.setVisibility(i == T_LIVE ? View.INVISIBLE : View.VISIBLE);
         barStatus.setText(statusOf[i].getText());
         if (i == T_TALK) updateSyllables();
-        setFullScreen(i == T_LIVE);
+        setFullScreen(i == T_LIVE || i == T_MOUTH);
+        scroller.scrollTo(0, 0);
         prefs.edit().putInt("tab", i).apply();
     }
 
     boolean immersive;
 
     /**
-     * Pantalla completa en «En vivo», como en un video: se ocultan los botones de Android
-     * y aparecen un momento al deslizar hacia arriba desde el borde.
+     * Pantalla completa en «Voz en vivo» y «Talkbox en la boca», como en un video: se ocultan
+     * los botones de Android y aparecen un momento al deslizar hacia arriba desde el borde.
      */
     void setFullScreen(boolean on) {
         immersive = on;
@@ -359,12 +402,13 @@ public class MainActivity extends Activity {
 
     void stopAll() {
         if (tab == T_LIVE && live != null) stopLive();
+        if (tab == T_MOUTH) { mouth.releaseAll(); paintPads(); }
         player.stop();
         preview.stop();
         stopPlayhead();
     }
 
-    /** Escucha al momento lo que estás configurando en la pestaña actual. */
+    /** Escucha al momento lo que estás configurando en la pantalla actual. */
     void previewCurrent(boolean explicit) {
         switch (tab) {
             case T_FX:
@@ -375,15 +419,17 @@ public class MainActivity extends Activity {
                 }
                 renderFx(() -> player.play(fxOut, null));
                 break;
-            case T_TALK: speak(-1); break;
+            case T_TALK: speakSyl(T_TALK); break;
+            case T_BANK: speakSyl(T_BANK); break;
+            case T_BOOK: speakBook(); break;
             case T_SING: sing(); break;
             case T_LIVE: toggleLive(); break;
-            default: speak(Voices.SYLLABLES); break;
+            default: break;
         }
     }
 
     void onSliderReleased() {
-        if (!suppress && tab != T_LIVE && autoBox.isChecked()) previewCurrent(false);
+        if (!suppress && tab != T_LIVE && tab != T_MOUTH && autoBox.isChecked()) previewCurrent(false);
     }
 
     // ================================================================== pestaña Efectos
@@ -407,17 +453,21 @@ public class MainActivity extends Activity {
                 })));
 
         LinearLayout c2 = card(p, "2 · Elige un efecto");
-        c2.addView(hint("Toca un efecto para oírlo al instante. Mantén pulsado uno tuyo (★) para borrarlo."));
+        c2.addView(hint("Toca un efecto para oírlo al instante. Luego ajústalo abajo."));
         presetRow = scrollRow(c2);
+        c2.addView(row(
+                button("▶ Escuchar", TEAL, DARK_TEXT, v -> renderFx(() -> player.play(fxOut, null))),
+                button("■ Parar", FIELD, INK, v -> player.stop()),
+                button("Guardar", FIELD, INK, v -> {
+                    if (fxIn == null) toast("Primero graba o importa un audio");
+                    else renderFx(() -> saveWav(fxOut, "VozLab_efecto"));
+                })));
         fxOutWave = wave(TEAL);
         fxOutWave.setEmptyText("Aquí aparece tu voz con el efecto");
         c2.addView(fxOutWave, waveLp());
         c2.addView(row(
                 button("★ Guardar mis ajustes", FIELD, INK, v -> savePresetDialog()),
-                button("Guardar WAV", FIELD, INK, v -> {
-                    if (fxIn == null) toast("Primero graba o importa un audio");
-                    else renderFx(() -> saveWav(fxOut, "VozLab_efecto"));
-                })));
+                button("Restablecer", FIELD, INK, v -> applyPreset("Normal", new Params(), false))));
 
         LinearLayout c3 = card(p, "3 · Ajusta a tu gusto");
         c3.addView(hint("Con «Al soltar» activado (abajo), oyes el cambio en cuanto sueltas cada control."));
@@ -545,265 +595,71 @@ public class MainActivity extends Activity {
         setStatus(T_FX, "Audio listo: " + secs(x) + ". Toca un efecto.");
     }
 
-    // ================================================================== pestaña Hablar
+    // ================================================================== pestaña Texto a voz (como la original)
 
     View buildTalk() {
         LinearLayout p = page();
 
-        LinearLayout c0 = card(p, "Voces listas");
-        c0.addView(hint("Toca una voz para oírla al instante con tu texto. Las tuyas llevan ★ (mantén pulsada para borrar)."));
-        voiceRow = scrollRow(c0);
-        c0.addView(row(button("★ Guardar esta voz", FIELD, INK, v -> saveVoiceDialog())));
-
-        LinearLayout c1 = card(p, "Texto");
-        loqText = field(prefs.getString("text", "Hola, soy tu nueva voz. ¿Me escuchas bien? Puedo leerte cuentos, libros y lo que quieras."), true);
+        LinearLayout c1 = card(p, "Escribe lo que va a decir");
+        loqText = field(prefs.getString("text", "Hola, soy tu nueva voz. ¿Me escuchas bien?"), true);
         loqText.addTextChangedListener(watcher(() -> { ui.removeCallbacks(sylUpdater); ui.postDelayed(sylUpdater, 350); }));
         c1.addView(loqText);
-        c1.addView(row(
-                button("Abrir .txt", FIELD, INK, v -> pick(REQ_TXT)),
-                button("Borrar", FIELD, INK, v -> loqText.setText(""))));
-
-        LinearLayout c2 = card(p, "Motor de voz");
-        engineRow = scrollRow(c2);
-        sysPanel = vertical();
-        sysPanel.addView(hint("Voces naturales del teléfono, como las de un audiolibro. Su calidad depende del motor instalado "
-                + "(por ejemplo, «Servicios de voz de Google»)."));
-        voiceSpin = new Spinner(this);
-        voiceSpin.setBackground(rounded(FIELD, dp(12)));
-        voiceSpin.setPadding(dp(8), dp(10), dp(8), dp(10));
-        sysPanel.addView(voiceSpin, new LinearLayout.LayoutParams(MATCH, WRAP));
-        sysInfo = text("", 13, MUTED, false);
-        sysInfo.setPadding(0, dp(8), 0, 0);
-        sysPanel.addView(sysInfo);
-        sysPanel.addView(row(button("Instalar más voces", FIELD, INK, v -> openTtsSettings())));
-        c2.addView(sysPanel);
-        sylPanel = vertical();
         TextView legend = hint("");
         SpannableStringBuilder lg = new SpannableStringBuilder();
         legendPart(lg, "■ grabada  ", TEAL);
         legendPart(lg, "■ armada con trozos  ", AMBER);
         legendPart(lg, "■ falta (voz sintética)", RED);
         legend.setText(lg);
-        sylPanel.addView(legend);
+        legend.setPadding(0, dp(12), 0, dp(4));
+        c1.addView(legend);
         loqSyl = text("", 18, INK, false);
         loqSyl.setLineSpacing(dp(4), 1f);
-        sylPanel.addView(loqSyl);
+        c1.addView(loqSyl);
         loqSummary = text("", 13, MUTED, false);
         loqSummary.setPadding(0, dp(6), 0, 0);
-        sylPanel.addView(loqSummary);
-        sylPanel.addView(row(button("Grabar las que faltan", FIELD, INK, v -> recordMissing())));
-        c2.addView(sylPanel);
+        c1.addView(loqSummary);
+        c1.addView(row(button("Grabar las que faltan", FIELD, INK, v -> recordMissing())));
+
+        LinearLayout c2 = card(p, "Hablar");
+        c2.addView(row(
+                button("▶ Hablar", TEAL, DARK_TEXT, v -> speakSyl(T_TALK)),
+                button("■ Parar", FIELD, INK, v -> player.stop()),
+                button("Guardar", FIELD, INK, v -> {
+                    if (loqOut == null) toast("Primero toca «Hablar»"); else saveWav(loqOut, "VozLab_texto");
+                })));
+        loqWave = wave(TEAL);
+        loqWave.setEmptyText("Toca «Hablar»");
+        c2.addView(loqWave, waveLp());
+        statusOf[T_TALK] = text("", 13, MUTED, false);
+        c2.addView(statusOf[T_TALK]);
+        c2.addView(row(button("Mandar a Efectos", FIELD, INK, v -> {
+            if (loqOut == null) { toast("Primero toca «Hablar»"); return; }
+            setFxInput(loqOut);
+            showTab(T_FX);
+        })));
 
         LinearLayout c3 = card(p, "Voz y entonación");
-        tPitch = new Slider(c3, "Tono", "semitonos", -12, 12, 0, 1, null, v -> ls.pitch = v);
+        tPitch = new Slider(c3, "Tono base", "semitonos", -12, 12, 0, 1, null, v -> ls.pitch = v);
         tSpeed = new Slider(c3, "Velocidad", "×", 0.5, 2, 1, 2, null, v -> ls.speed = v);
-        LinearLayout sylSliders = vertical();
-        c3.addView(sylSliders);
-        tExpr = new Slider(sylSliders, "Expresividad (sube y baja el tono)", "", 0, 2, 1, 2, null, v -> ls.expr = v);
-        tNatural = new Slider(sylSliders, "Naturalidad (variación)", "", 0, 1, 0.3, 2, null, v -> ls.natural = v);
-        tGap = new Slider(sylSliders, "Pausa entre palabras", "ms", 0, 300, 40, 0, null, v -> ls.wordGapMs = v);
-        tXfade = new Slider(sylSliders, "Fundido entre sílabas", "ms", 0, 60, 20, 0, null, v -> ls.xfadeMs = v);
-        tMono = new Slider(sylSliders, "Tono fijo robótico", "Hz", 0, 300, 0, 0, v -> v < 1, v -> ls.monoHz = v);
+        tExpr = new Slider(c3, "Expresividad (sube y baja el tono)", "", 0, 2, 1, 2, null, v -> ls.expr = v);
+        tNatural = new Slider(c3, "Naturalidad (variación)", "", 0, 1, 0.3, 2, null, v -> ls.natural = v);
+        tGap = new Slider(c3, "Pausa entre palabras", "ms", 0, 300, 40, 0, null, v -> ls.wordGapMs = v);
+        tXfade = new Slider(c3, "Fundido entre sílabas", "ms", 0, 60, 20, 0, null, v -> ls.xfadeMs = v);
+        tMono = new Slider(c3, "Tono fijo robótico", "Hz", 0, 300, 0, 0, v -> v < 1, v -> ls.monoHz = v);
         fallbackBox = check("Rellenar con voz sintética las sílabas que falten", true, (b, on) -> ls.synthFallback = on);
-        sylSliders.addView(fallbackBox);
-        sylSliders.setTag("syl");
-        c3.addView(subhead("Efecto sobre la voz"));
-        talkFxRow = scrollRow(c3);
-        c3.addView(wide(button("↺ Restablecer voz", FIELD, INK, v -> resetTalk())));
-
-        LinearLayout c4 = card(p, "Resultado");
-        loqWave = wave(TEAL);
-        loqWave.setEmptyText("Toca «Hablar» abajo");
-        c4.addView(loqWave, waveLp());
-        statusOf[T_TALK] = text("", 13, MUTED, false);
-        c4.addView(statusOf[T_TALK]);
-        c4.addView(row(
-                button("Guardar WAV", FIELD, INK, v -> {
-                    if (loqOut == null) toast("Primero toca «Hablar»"); else saveWav(loqOut, "VozLab_voz");
-                }),
-                button("Mandar a Efectos", FIELD, INK, v -> {
-                    if (loqOut == null) { toast("Primero toca «Hablar»"); return; }
-                    setFxInput(loqOut);
-                    showTab(T_FX);
-                })));
+        c3.addView(fallbackBox);
+        loqFx = check("Aplicar también el efecto elegido en «Efectos»", false, (b, on) -> onSliderReleased());
+        c3.addView(loqFx);
+        c3.addView(wide(button("↺ Restablecer voz", FIELD, INK, v -> {
+            boolean old = suppress;
+            suppress = true;
+            for (Slider s : new Slider[]{tPitch, tSpeed, tExpr, tNatural, tGap, tXfade, tMono}) s.reset();
+            fallbackBox.setChecked(true);
+            loqFx.setChecked(false);
+            suppress = old;
+            onSliderReleased();
+        })));
         return p;
-    }
-
-    void updateEngineUi() {
-        choice(engineRow, new String[]{"Voces del teléfono (audiolibro)", "Mis sílabas (estilo Loquendo)"},
-                engine == Voices.SYSTEM ? 0 : 1, i -> {
-                    engine = i == 0 ? Voices.SYSTEM : Voices.SYLLABLES;
-                    prefs.edit().putInt("engine", engine).apply();
-                    currentVoice = null;
-                    refreshVoices();
-                    updateEngineUi();
-                });
-        boolean s = engine == Voices.SYSTEM;
-        sysPanel.setVisibility(s ? View.VISIBLE : View.GONE);
-        sylPanel.setVisibility(s ? View.GONE : View.VISIBLE);
-        View sylSliders = ((View) tExpr.label.getParent());
-        sylSliders.setVisibility(s ? View.GONE : View.VISIBLE);
-    }
-
-    void onSysReady(boolean ok) {
-        if (!ok) {
-            sysInfo.setText("No hay un motor de voz disponible. Instala «Servicios de voz de Google» desde Play Store, "
-                    + "o usa «Mis sílabas».");
-            return;
-        }
-        sysVoices.clear();
-        sysVoices.addAll(sys.voices());
-        ArrayList<String> labels = new ArrayList<>();
-        labels.add("Voz predeterminada del teléfono (español)");
-        int sel = 0, n = 0;
-        String lastLoc = "";
-        for (android.speech.tts.Voice v : sysVoices) {
-            String loc = v.getLocale().toString();
-            n = loc.equals(lastLoc) ? n + 1 : 1;
-            lastLoc = loc;
-            labels.add(SystemTts.describe(v, n));
-            if (v.getName().equals(sysVoice)) sel = labels.size() - 1;
-        }
-        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
-        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        spinInit = true;
-        voiceSpin.setAdapter(ad);
-        voiceSpin.setSelection(sel);
-        voiceSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
-                if (spinInit) { spinInit = false; return; }
-                sysVoice = pos == 0 ? null : sysVoices.get(pos - 1).getName();
-                prefs.edit().putString("sysVoice", sysVoice).apply();
-                if (autoBox.isChecked() && tab == T_TALK) speak(-1);
-            }
-            @Override public void onNothingSelected(AdapterView<?> a) { }
-        });
-        int es = 0;
-        for (android.speech.tts.Voice v : sysVoices) if ("es".equals(v.getLocale().getLanguage())) es++;
-        sysInfo.setText(sysVoices.size() + " voces instaladas, " + es + " en español. Prueba varias: "
-                + "las de «alta calidad» suenan como narradores.");
-    }
-
-    void openTtsSettings() {
-        try {
-            startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
-        } catch (Exception e) {
-            try {
-                startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
-            } catch (Exception e2) {
-                toast("Busca «Servicios de voz de Google» en Play Store");
-            }
-        }
-    }
-
-    Map<String, Voices.Voice> allVoices() {
-        Map<String, Voices.Voice> m = new LinkedHashMap<>(Voices.builtIns());
-        JSONObject c = customs("voices");
-        for (Iterator<String> it = c.keys(); it.hasNext(); ) {
-            String n = it.next();
-            m.put("★ " + n, Voices.Voice.fromJson(c.optString(n)));
-        }
-        return m;
-    }
-
-    void refreshVoices() {
-        voiceRow.removeAllViews();
-        for (Map.Entry<String, Voices.Voice> e : allVoices().entrySet()) {
-            String name = e.getKey();
-            boolean custom = name.startsWith("★ ");
-            voiceRow.addView(chip(name, name.equals(currentVoice), v -> {
-                applyVoice(name, e.getValue());
-                speak(-1);
-            }, custom ? v -> {
-                confirm("¿Borrar la voz «" + name.substring(2) + "»?", () -> {
-                    removeCustom("voices", name.substring(2));
-                    refreshVoices();
-                });
-                return true;
-            } : null));
-        }
-    }
-
-    void applyVoice(String name, Voices.Voice v) {
-        boolean old = suppress;
-        suppress = true;
-        engine = v.engine;
-        prefs.edit().putInt("engine", engine).apply();
-        tPitch.set(v.pitch);
-        tSpeed.set(v.speed);
-        tExpr.set(v.expr);
-        tNatural.set(v.natural);
-        tMono.set(v.monoHz);
-        if (v.fxJson != null) {
-            talkFx = Params.fromJson(v.fxJson);
-            talkFxName = null;
-        } else {
-            String fn = v.fxName == null ? "Normal" : v.fxName;
-            Params p = allEffects().get(fn);
-            talkFx = p == null ? new Params() : p.copy();
-            talkFxName = p == null ? "Normal" : fn;
-        }
-        if (v.sysVoice != null) {
-            for (int i = 0; i < sysVoices.size(); i++) {
-                if (sysVoices.get(i).getName().equals(v.sysVoice)) {
-                    sysVoice = v.sysVoice;
-                    if (voiceSpin.getSelectedItemPosition() != i + 1) {
-                        spinInit = true;
-                        voiceSpin.setSelection(i + 1);
-                    }
-                    break;
-                }
-            }
-        }
-        currentVoice = name;
-        suppress = old;
-        refreshVoices();
-        refreshTalkFx();
-        updateEngineUi();
-    }
-
-    void refreshTalkFx() {
-        talkFxRow.removeAllViews();
-        for (Map.Entry<String, Params> e : allEffects().entrySet()) {
-            String name = e.getKey();
-            talkFxRow.addView(chip(name, name.equals(talkFxName), v -> {
-                talkFxName = name;
-                talkFx = e.getValue().copy();
-                currentVoice = null;
-                refreshVoices();
-                refreshTalkFx();
-                if (autoBox.isChecked()) speak(-1);
-            }, null));
-        }
-    }
-
-    void resetTalk() {
-        boolean old = suppress;
-        suppress = true;
-        for (Slider s : new Slider[]{tPitch, tSpeed, tExpr, tNatural, tGap, tXfade, tMono}) s.reset();
-        fallbackBox.setChecked(true);
-        suppress = old;
-        talkFx = new Params();
-        talkFxName = "Normal";
-        currentVoice = null;
-        refreshVoices();
-        refreshTalkFx();
-        if (autoBox.isChecked()) speak(-1);
-    }
-
-    void saveVoiceDialog() {
-        askName("Guardar esta voz", "Por ejemplo: Mi narrador", n -> {
-            Voices.Voice v = new Voices.Voice();
-            v.engine = engine;
-            v.pitch = ls.pitch; v.speed = ls.speed; v.expr = ls.expr; v.natural = ls.natural; v.monoHz = ls.monoHz;
-            v.fxName = null;
-            v.fxJson = talkFx.toJson();
-            v.sysVoice = sysVoice;
-            putCustom("voices", n, v.toJson());
-            currentVoice = "★ " + n;
-            refreshVoices();
-            toast("Voz «" + n + "» guardada");
-        });
     }
 
     void legendPart(SpannableStringBuilder sb, String s, int color) {
@@ -853,37 +709,27 @@ public class MainActivity extends Activity {
         showTab(T_BANK);
     }
 
-    /** engineOverride: -1 = el motor elegido. */
-    void speak(int engineOverride) {
+    /** Texto a voz con tus sílabas (estilo Loquendo). */
+    void speakSyl(int statusTab) {
         String text = loqText.getText().toString().trim();
-        if (text.isEmpty()) { toast("Escribe algo en «Texto» (pestaña Hablar)"); return; }
-        final int eng = engineOverride >= 0 ? engineOverride : engine;
-        final int statusTab = engineOverride >= 0 ? T_BANK : T_TALK;
+        if (text.isEmpty()) { toast("Escribe algo en «Texto a voz»"); return; }
         if (text.length() > 8000) text = text.substring(0, 8000);
         final String t = text;
-        final Params fx = talkFx.copy();
+        final Params fx = loqFx.isChecked() ? params.copy() : null;
         final Loquendo.Settings s = new Loquendo.Settings();
         s.pitch = ls.pitch; s.speed = ls.speed; s.expr = ls.expr; s.natural = ls.natural;
         s.wordGapMs = ls.wordGapMs; s.xfadeMs = ls.xfadeMs; s.monoHz = ls.monoHz; s.synthFallback = ls.synthFallback;
-        final String voice = sysVoice;
         final int gen = ++talkGen;
         player.stop();
         setStatus(statusTab, "Generando voz…");
         worker.execute(() -> {
             if (gen != talkGen) return;
             try {
-                float[] y;
-                if (eng == Voices.SYSTEM) {
-                    if (sys == null || !sys.isReady()) throw new IOException("El motor de voz del teléfono no está listo. "
-                            + "Instala «Servicios de voz de Google» o elige «Mis sílabas».");
-                    y = sys.synth(t, voice, (float) Math.pow(2, s.pitch / 12), (float) s.speed, 300);
-                } else {
-                    y = Loquendo.render(Loquendo.analyze(t), bank, s, rnd, (d, tot) -> {
-                        if (gen == talkGen) ui.post(() -> setStatus(statusTab, "Generando voz… " + (d * 100 / tot) + " %"));
-                    });
-                }
+                float[] y = Loquendo.render(Loquendo.analyze(t), bank, s, rnd, (d, tot) -> {
+                    if (gen == talkGen) ui.post(() -> setStatus(statusTab, "Generando voz… " + (d * 100 / tot) + " %"));
+                });
                 if (gen != talkGen) return;
-                if (y.length > 0 && !fx.sameAs(new Params())) y = Dsp.process(y, fx);
+                if (fx != null && y.length > 0) y = Dsp.process(y, fx);
                 final float[] out = y;
                 ui.post(() -> {
                     if (gen != talkGen) return;
@@ -893,7 +739,7 @@ public class MainActivity extends Activity {
                     }
                     loqOut = out;
                     loqWave.setData(out);
-                    setStatus(statusTab, "Listo: " + secs(out) + (t.length() >= 8000 ? " (texto recortado a 8000 letras)" : ""));
+                    setStatus(statusTab, "Listo: " + secs(out));
                     player.play(out, null);
                 });
             } catch (Exception e) {
@@ -902,10 +748,301 @@ public class MainActivity extends Activity {
         });
     }
 
+    // ================================================================== pestaña Más (herramientas aparte)
+
+    View buildMore() {
+        LinearLayout p = page();
+        TextView h = hint("Herramientas extra. Cada una se abre en su propia pantalla y tiene sus instrucciones. "
+                + "Para regresar, toca «‹ Volver» o el botón Atrás.");
+        h.setPadding(dp(4), 0, dp(4), dp(12));
+        p.addView(h);
+        p.addView(toolButton("Voces de audiolibro",
+                "Lee textos y libros con las voces naturales del teléfono. Incluye voces listas como narrador, niño o villano, "
+                        + "y puedes guardar las tuyas.", T_BOOK));
+        p.addView(toolButton("Cantar con piano roll",
+                "Dibuja una melodía y la app la canta con tus sílabas (estilo Vocaloid), o convierte una voz en vocoder "
+                        + "o talkbox.", T_SING));
+        p.addView(toolButton("Voz en vivo",
+                "Habla y escúchate con efectos al momento. Con audífonos funciona todo; con la bocina, solo lo básico.", T_LIVE));
+        p.addView(toolButton("Talkbox en la boca",
+                "El teléfono toca un sintetizador; pones la bocina en tu boca y la forma de tu boca crea las palabras.", T_MOUTH));
+        return p;
+    }
+
+    View toolButton(String title, String desc, int target) {
+        LinearLayout c = vertical();
+        c.setPadding(dp(18), dp(16), dp(18), dp(16));
+        c.setBackground(new RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), rounded(CARD, dp(18)), null));
+        LinearLayout top = new LinearLayout(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(text(title, 19, INK, true), new LinearLayout.LayoutParams(0, WRAP, 1f));
+        top.addView(text("Abrir ›", 15, ACCENT, true));
+        c.addView(top);
+        TextView d = text(desc, 14, MUTED, false);
+        d.setLineSpacing(dp(2), 1f);
+        d.setPadding(0, dp(6), 0, 0);
+        c.addView(d);
+        c.setOnClickListener(v -> showTab(target));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        lp.setMargins(0, 0, 0, dp(12));
+        c.setLayoutParams(lp);
+        return c;
+    }
+
+    // ================================================================== herramienta: Voces de audiolibro
+
+    View buildBook() {
+        LinearLayout p = page();
+        p.addView(steps("Escribe un texto o abre un archivo .txt.",
+                "Toca una voz lista para oírla al instante, o elige una voz del teléfono.",
+                "Toca «▶ Leer en voz alta» abajo. Puedes guardar el audio."));
+
+        LinearLayout c0 = card(p, "Voces listas");
+        c0.addView(hint("Las que guardes llevan ★ (mantén pulsada para borrarla)."));
+        voiceRow = scrollRow(c0);
+        c0.addView(row(button("★ Guardar esta voz", FIELD, INK, v -> saveVoiceDialog())));
+
+        LinearLayout c1 = card(p, "Texto");
+        bookText = field(prefs.getString("bookText", "Había una vez, en un pueblo junto al mar, una niña que coleccionaba "
+                + "voces. Cada noche, antes de dormir, escuchaba el viento contar historias."), true);
+        bookText.addTextChangedListener(watcher(() -> prefs.edit().putString("bookText", bookText.getText().toString()).apply()));
+        c1.addView(bookText);
+        c1.addView(row(
+                button("Abrir .txt", FIELD, INK, v -> pick(REQ_TXT)),
+                button("Borrar", FIELD, INK, v -> bookText.setText(""))));
+
+        LinearLayout c2 = card(p, "Voz del teléfono");
+        voiceSpin = new Spinner(this);
+        voiceSpin.setBackground(rounded(FIELD, dp(12)));
+        voiceSpin.setPadding(dp(8), dp(10), dp(8), dp(10));
+        c2.addView(voiceSpin, new LinearLayout.LayoutParams(MATCH, WRAP));
+        sysInfo = text("", 13, MUTED, false);
+        sysInfo.setPadding(0, dp(8), 0, 0);
+        c2.addView(sysInfo);
+        c2.addView(row(button("Instalar más voces", FIELD, INK, v -> openTtsSettings())));
+        LinearLayout adv = expander(c2, "Ajustes de la voz");
+        bPitch = new Slider(adv, "Tono", "semitonos", -12, 12, 0, 1, null, v -> bookPitch = v);
+        bSpeed = new Slider(adv, "Velocidad", "×", 0.5, 2, 1, 2, null, v -> bookSpeed = v);
+        adv.addView(subhead("Efecto sobre la voz"));
+        talkFxRow = scrollRow(adv);
+        adv.addView(wide(button("↺ Restablecer voz", FIELD, INK, v -> resetBook())));
+
+        LinearLayout c3 = card(p, "Resultado");
+        bookWave = wave(TEAL);
+        bookWave.setEmptyText("Toca «▶ Leer en voz alta» abajo");
+        c3.addView(bookWave, waveLp());
+        statusOf[T_BOOK] = text("", 13, MUTED, false);
+        c3.addView(statusOf[T_BOOK]);
+        c3.addView(row(
+                button("Guardar WAV", FIELD, INK, v -> {
+                    if (bookOut == null) toast("Primero toca «Leer en voz alta»"); else saveWav(bookOut, "VozLab_audiolibro");
+                }),
+                button("Mandar a Efectos", FIELD, INK, v -> {
+                    if (bookOut == null) { toast("Primero toca «Leer en voz alta»"); return; }
+                    setFxInput(bookOut);
+                    showTab(T_FX);
+                })));
+        return p;
+    }
+
+    void onSysReady(boolean ok) {
+        if (!ok) {
+            sysInfo.setText("No hay un motor de voz disponible. Instala «Servicios de voz de Google» desde Play Store.");
+            return;
+        }
+        sysVoices.clear();
+        sysVoices.addAll(sys.voices());
+        ArrayList<String> labels = new ArrayList<>();
+        labels.add("Voz predeterminada del teléfono (español)");
+        int sel = 0, n = 0;
+        String lastLoc = "";
+        for (android.speech.tts.Voice v : sysVoices) {
+            String loc = v.getLocale().toString();
+            n = loc.equals(lastLoc) ? n + 1 : 1;
+            lastLoc = loc;
+            labels.add(SystemTts.describe(v, n));
+            if (v.getName().equals(sysVoice)) sel = labels.size() - 1;
+        }
+        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinInit = true;
+        voiceSpin.setAdapter(ad);
+        voiceSpin.setSelection(sel);
+        voiceSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
+                if (spinInit) { spinInit = false; return; }
+                sysVoice = pos == 0 ? null : sysVoices.get(pos - 1).getName();
+                prefs.edit().putString("sysVoice", sysVoice).apply();
+                if (autoBox.isChecked() && tab == T_BOOK) speakBook();
+            }
+            @Override public void onNothingSelected(AdapterView<?> a) { }
+        });
+        int es = 0;
+        for (android.speech.tts.Voice v : sysVoices) if ("es".equals(v.getLocale().getLanguage())) es++;
+        sysInfo.setText(sysVoices.size() + " voces instaladas, " + es + " en español. Las de «alta calidad» suenan "
+                + "como narradores.");
+    }
+
+    void openTtsSettings() {
+        try {
+            startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
+            } catch (Exception e2) {
+                toast("Busca «Servicios de voz de Google» en Play Store");
+            }
+        }
+    }
+
+    Map<String, Voices.Voice> allVoices() {
+        Map<String, Voices.Voice> m = new LinkedHashMap<>();
+        for (Map.Entry<String, Voices.Voice> e : Voices.builtIns().entrySet())
+            if (e.getValue().engine == Voices.SYSTEM) m.put(e.getKey(), e.getValue());
+        JSONObject c = customs("voices");
+        for (Iterator<String> it = c.keys(); it.hasNext(); ) {
+            String n = it.next();
+            m.put("★ " + n, Voices.Voice.fromJson(c.optString(n)));
+        }
+        return m;
+    }
+
+    void refreshVoices() {
+        voiceRow.removeAllViews();
+        for (Map.Entry<String, Voices.Voice> e : allVoices().entrySet()) {
+            String name = e.getKey();
+            boolean custom = name.startsWith("★ ");
+            voiceRow.addView(chip(name, name.equals(currentVoice), v -> {
+                applyVoice(name, e.getValue());
+                speakBook();
+            }, custom ? v -> {
+                confirm("¿Borrar la voz «" + name.substring(2) + "»?", () -> {
+                    removeCustom("voices", name.substring(2));
+                    refreshVoices();
+                });
+                return true;
+            } : null));
+        }
+    }
+
+    void applyVoice(String name, Voices.Voice v) {
+        boolean old = suppress;
+        suppress = true;
+        bPitch.set(v.pitch);
+        bSpeed.set(v.speed);
+        if (v.fxJson != null) {
+            talkFx = Params.fromJson(v.fxJson);
+            talkFxName = null;
+        } else {
+            String fn = v.fxName == null ? "Normal" : v.fxName;
+            Params p = allEffects().get(fn);
+            talkFx = p == null ? new Params() : p.copy();
+            talkFxName = p == null ? "Normal" : fn;
+        }
+        if (v.sysVoice != null) {
+            for (int i = 0; i < sysVoices.size(); i++) {
+                if (sysVoices.get(i).getName().equals(v.sysVoice)) {
+                    sysVoice = v.sysVoice;
+                    if (voiceSpin.getSelectedItemPosition() != i + 1) {
+                        spinInit = true;
+                        voiceSpin.setSelection(i + 1);
+                    }
+                    break;
+                }
+            }
+        }
+        currentVoice = name;
+        suppress = old;
+        refreshVoices();
+        refreshTalkFx();
+    }
+
+    void refreshTalkFx() {
+        talkFxRow.removeAllViews();
+        for (Map.Entry<String, Params> e : allEffects().entrySet()) {
+            String name = e.getKey();
+            talkFxRow.addView(chip(name, name.equals(talkFxName), v -> {
+                talkFxName = name;
+                talkFx = e.getValue().copy();
+                currentVoice = null;
+                refreshVoices();
+                refreshTalkFx();
+                if (autoBox.isChecked()) speakBook();
+            }, null));
+        }
+    }
+
+    void resetBook() {
+        boolean old = suppress;
+        suppress = true;
+        bPitch.reset();
+        bSpeed.reset();
+        suppress = old;
+        talkFx = new Params();
+        talkFxName = "Normal";
+        currentVoice = null;
+        refreshVoices();
+        refreshTalkFx();
+        if (autoBox.isChecked()) speakBook();
+    }
+
+    void saveVoiceDialog() {
+        askName("Guardar esta voz", "Por ejemplo: Mi narrador", n -> {
+            Voices.Voice v = new Voices.Voice();
+            v.engine = Voices.SYSTEM;
+            v.pitch = bookPitch;
+            v.speed = bookSpeed;
+            v.fxName = null;
+            v.fxJson = talkFx.toJson();
+            v.sysVoice = sysVoice;
+            putCustom("voices", n, v.toJson());
+            currentVoice = "★ " + n;
+            refreshVoices();
+            toast("Voz «" + n + "» guardada");
+        });
+    }
+
+    void speakBook() {
+        String text = bookText.getText().toString().trim();
+        if (text.isEmpty()) { toast("Escribe algo en «Texto»"); return; }
+        final boolean cut = text.length() > 8000;
+        if (cut) text = text.substring(0, 8000);
+        final String t = text;
+        final Params fx = talkFx.copy();
+        final float pitch = (float) Math.pow(2, bookPitch / 12), rate = (float) bookSpeed;
+        final String voice = sysVoice;
+        final int gen = ++bookGen;
+        player.stop();
+        setStatus(T_BOOK, "Generando voz…");
+        worker.execute(() -> {
+            if (gen != bookGen) return;
+            try {
+                if (sys == null || !sys.isReady()) throw new IOException("El motor de voz del teléfono no está listo. "
+                        + "Instala «Servicios de voz de Google» desde Play Store.");
+                float[] y = sys.synth(t, voice, pitch, rate, 300);
+                if (gen != bookGen) return;
+                if (y.length > 0 && !fx.sameAs(new Params())) y = Dsp.process(y, fx);
+                final float[] out = y;
+                ui.post(() -> {
+                    if (gen != bookGen) return;
+                    bookOut = out;
+                    bookWave.setData(out);
+                    setStatus(T_BOOK, "Listo: " + secs(out) + (cut ? " (se leyeron las primeras 8000 letras)" : ""));
+                    player.play(out, null);
+                });
+            } catch (Exception e) {
+                ui.post(() -> setStatus(T_BOOK, "Error: " + e.getMessage()));
+            }
+        });
+    }
+
     // ================================================================== pestaña Cantar
 
     View buildSing() {
         LinearLayout p = page();
+        p.addView(steps("Elige el modo: Vocaloid canta una letra; Vocoder y Talkbox convierten una voz en instrumento.",
+                "Toca «Ejemplo» para empezar, o pon notas tocando la cuadrícula (otra vez para quitarlas).",
+                "Toca «▶ Cantar» abajo."));
 
         LinearLayout c0 = card(p, "Modo");
         modeRow = scrollRow(c0);
@@ -913,10 +1050,6 @@ public class MainActivity extends Activity {
         c0.addView(singHint);
 
         LinearLayout c1 = card(p, "Piano roll");
-        c1.addView(hint("Toca la cuadrícula para poner una nota y tócala otra vez para quitarla. "
-                + "Mantén pulsada una nota para cambiar su sílaba. Toca las teclas para oírlas."));
-        c1.addView(subhead("Duración de cada nota nueva"));
-        lenRow = scrollRow(c1);
         LinearLayout area = new LinearLayout(this);
         area.setBackground(rounded(FIELD, dp(10)));
         roll = new PianoRollView(this, song, new PianoRollView.Listener() {
@@ -929,15 +1062,7 @@ public class MainActivity extends Activity {
         rollScroll.addView(roll);
         area.addView(keys);
         area.addView(rollScroll, new LinearLayout.LayoutParams(0, WRAP, 1f));
-        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(MATCH, WRAP);
-        alp.setMargins(0, dp(10), 0, 0);
-        c1.addView(area, alp);
-        c1.addView(row(
-                button("▼ Octava", FIELD, INK, v -> shiftOctave(-12)),
-                button("▲ Octava", FIELD, INK, v -> shiftOctave(12))));
-        c1.addView(row(
-                button("+ Compás", FIELD, INK, v -> setBars(song.bars + 1)),
-                button("− Compás", FIELD, INK, v -> setBars(song.bars - 1))));
+        c1.addView(area, new LinearLayout.LayoutParams(MATCH, WRAP));
         c1.addView(row(
                 button("Ejemplo", FIELD, INK, v -> loadExample()),
                 button("Borrar notas", FIELD, INK, v -> confirm("¿Borrar todas las notas?", () -> {
@@ -945,51 +1070,52 @@ public class MainActivity extends Activity {
                     roll.refresh();
                     computeLyrics();
                 }))));
+        LinearLayout more = expander(c1, "Más opciones del piano roll");
+        more.addView(hint("Mantén pulsada una nota para cambiar su sílaba. Toca las teclas de la izquierda para oírlas."));
+        more.addView(subhead("Duración de cada nota nueva"));
+        lenRow = scrollRow(more);
+        more.addView(row(
+                button("▼ Octava", FIELD, INK, v -> shiftOctave(-12)),
+                button("▲ Octava", FIELD, INK, v -> shiftOctave(12))));
+        more.addView(row(
+                button("+ Compás", FIELD, INK, v -> setBars(song.bars + 1)),
+                button("− Compás", FIELD, INK, v -> setBars(song.bars - 1))));
 
-        vocaloidPanel = card(p, "Letra (Vocaloid)");
-        vocaloidPanel.addView(hint("Cada sílaba va a una nota, en orden. Canta con tu banco de sílabas; "
-                + "las que falten se cantan con voz sintética."));
+        vocaloidPanel = card(p, "Letra");
+        vocaloidPanel.addView(hint("Cada sílaba va a una nota, en orden. Usa tu banco de sílabas; las que falten se cantan "
+                + "con voz sintética."));
         lyricsText = field(prefs.getString("lyrics", "do re mi fa sol fa mi re do"), true);
         lyricsText.setMinLines(2);
         lyricsText.addTextChangedListener(watcher(() -> { ui.removeCallbacks(lyricUpdater); ui.postDelayed(lyricUpdater, 300); }));
         vocaloidPanel.addView(lyricsText);
-        singSliders.add(new Slider(vocaloidPanel, "Vibrato", "semitonos", 0, 1, 0.35, 2, v -> v < 0.01, v -> ss.vibrato = v));
-        singSliders.add(new Slider(vocaloidPanel, "Portamento (deslizar entre notas)", "ms", 0, 200, 60, 0, v -> v < 1, v -> ss.portaMs = v));
-        singSliders.add(new Slider(vocaloidPanel, "Timbre (formantes)", "×", 0.7, 1.4, 1, 2, null, v -> ss.formant = v));
+        LinearLayout va = expander(vocaloidPanel, "Ajustes de la voz que canta");
+        singSliders.add(new Slider(va, "Vibrato", "semitonos", 0, 1, 0.35, 2, v -> v < 0.01, v -> ss.vibrato = v));
+        singSliders.add(new Slider(va, "Portamento (deslizar entre notas)", "ms", 0, 200, 60, 0, v -> v < 1, v -> ss.portaMs = v));
+        singSliders.add(new Slider(va, "Timbre (formantes)", "×", 0.7, 1.4, 1, 2, null, v -> ss.formant = v));
 
         vocoderPanel = card(p, "Vocoder");
         vocTitle = (TextView) vocoderPanel.getChildAt(0);
-        vocoderPanel.addView(hint("Tu voz controla un sintetizador que toca las notas del piano roll. Pon acordes para "
-                + "el sonido robótico musical."));
-        vocoderPanel.addView(subhead("Voz que se robotiza"));
+        vocoderPanel.addView(subhead("¿Qué voz usar?"));
         srcRow = scrollRow(vocoderPanel);
-        vocoderPanel.addView(subhead("Sonido del sintetizador"));
-        waveRow = scrollRow(vocoderPanel);
-        bandsSlider = new Slider(vocoderPanel, "Bandas (más = más claro)", "", 8, 32, 20, 0, null, v -> ss.bands = (int) Math.round(v)) {
+        vocoderPanel.addView(hint("Graba tu voz en «Efectos» o genera una en «Texto a voz» o «Voces de audiolibro». "
+                + "Pon acordes en el piano roll para el sonido clásico."));
+        LinearLayout vo = expander(vocoderPanel, "Ajustes del sintetizador");
+        vo.addView(subhead("Sonido"));
+        waveRow = scrollRow(vo);
+        bandsSlider = new Slider(vo, "Bandas (más = más claro)", "", 8, 32, 20, 0, null, v -> ss.bands = (int) Math.round(v)) {
             @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
         };
         singSliders.add(bandsSlider);
-        orderSlider = new Slider(vocoderPanel, "Detalle de la boca (talkbox)", "", 8, 48, 28, 0, null, v -> ss.order = (int) Math.round(v)) {
+        orderSlider = new Slider(vo, "Detalle de la boca (talkbox)", "", 8, 48, 28, 0, null, v -> ss.order = (int) Math.round(v)) {
             @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
         };
         singSliders.add(orderSlider);
-        singSliders.add(new Slider(vocoderPanel, "Ruido para las consonantes", "", 0, 1, 0.25, 2, null, v -> ss.noise = v));
-        singSliders.add(new Slider(vocoderPanel, "Mezclar voz original", "", 0, 0.6, 0, 2, null, v -> ss.dry = v));
+        singSliders.add(new Slider(vo, "Ruido para las consonantes", "", 0, 1, 0.25, 2, null, v -> ss.noise = v));
+        singSliders.add(new Slider(vo, "Mezclar voz original", "", 0, 0.6, 0, 2, null, v -> ss.dry = v));
 
-        LinearLayout c3 = card(p, "Canción");
-        singSliders.add(new Slider(c3, "Tempo", "BPM", 60, 200, 110, 0, null, v -> ss.bpm = (int) Math.round(v)));
-        singSliders.add(new Slider(c3, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> ss.transpose = v));
-        singFx = check("Aplicar también el efecto elegido en «Efectos»", false, (b, on) -> onSliderReleased());
-        c3.addView(singFx);
-        c3.addView(wide(button("↺ Restablecer ajustes de canto", FIELD, INK, v -> {
-            boolean old = suppress;
-            suppress = true;
-            for (Slider s : singSliders) s.reset();
-            suppress = old;
-            onSliderReleased();
-        })));
+        LinearLayout c3 = card(p, "Resultado");
         singWave = wave(TEAL);
-        singWave.setEmptyText("Toca «Cantar» abajo");
+        singWave.setEmptyText("Toca «▶ Cantar» abajo");
         c3.addView(singWave, waveLp());
         statusOf[T_SING] = text("", 13, MUTED, false);
         c3.addView(statusOf[T_SING]);
@@ -1002,6 +1128,18 @@ public class MainActivity extends Activity {
                     setFxInput(singOut);
                     showTab(T_FX);
                 })));
+        LinearLayout ca = expander(c3, "Ajustes de la canción");
+        singSliders.add(new Slider(ca, "Tempo", "BPM", 60, 200, 110, 0, null, v -> ss.bpm = (int) Math.round(v)));
+        singSliders.add(new Slider(ca, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> ss.transpose = v));
+        singFx = check("Aplicar también el efecto elegido en «Efectos»", false, (b, on) -> onSliderReleased());
+        ca.addView(singFx);
+        ca.addView(wide(button("↺ Restablecer ajustes de canto", FIELD, INK, v -> {
+            boolean old = suppress;
+            suppress = true;
+            for (Slider s : singSliders) s.reset();
+            suppress = old;
+            onSliderReleased();
+        })));
 
         singMode = prefs.getInt("singMode", 0);
         updateSingUi();
@@ -1015,7 +1153,7 @@ public class MainActivity extends Activity {
             updateSingUi();
         });
         choice(lenRow, new String[]{"1/16", "1/8", "1/4", "1/2", "Compás"}, lenIdx, i -> { lenIdx = i; roll.noteLen = LENS[i]; });
-        choice(srcRow, new String[]{"Audio de «Efectos»", "Última voz de «Hablar»"}, vocSource, i -> {
+        choice(srcRow, new String[]{"Audio de «Efectos»", "Texto a voz", "Voces de audiolibro"}, vocSource, i -> {
             vocSource = i;
             onSliderReleased();
         });
@@ -1122,10 +1260,11 @@ public class MainActivity extends Activity {
         s.portaMs = ss.portaMs; s.formant = ss.formant; s.noise = ss.noise; s.dry = ss.dry; s.order = ss.order;
         final Params fx = singFx.isChecked() ? params.copy() : null;
         final int mode = singMode;
-        final float[] mod = vocSource == 0 ? fxIn : loqOut;
+        final float[] mod = vocSource == 0 ? fxIn : vocSource == 1 ? loqOut : bookOut;
         if (mode >= 1 && mod == null) {
             setStatus(T_SING, vocSource == 0 ? "Primero graba o importa una voz en la pestaña Efectos."
-                    : "Primero genera una voz en la pestaña Hablar.");
+                    : vocSource == 1 ? "Primero genera una voz en la pestaña Texto a voz."
+                    : "Primero genera una voz en Más › Voces de audiolibro.");
             return;
         }
         final int gen = ++singGen;
@@ -1182,35 +1321,78 @@ public class MainActivity extends Activity {
 
     View buildLive() {
         LinearLayout p = page();
+        p.addView(steps("Ponte audífonos (o elige «Bocina» para cosas básicas).",
+                "Toca «● Iniciar en vivo» y habla.",
+                "Toca un efecto: cambia al instante mientras hablas."));
+        TextView swipe = hint("En esta pantalla se ocultan los botones de Android; desliza hacia arriba desde el borde "
+                + "para verlos.");
+        swipe.setPadding(dp(4), 0, dp(4), dp(10));
+        p.addView(swipe);
 
         LinearLayout c0 = card(p, "Tu voz en vivo");
-        c0.addView(hint("Habla y escucha tu voz transformada al momento. Con audífonos funciona todo; los de cable tienen "
-                + "menos retraso que los Bluetooth. Con la bocina solo sirve para cosas básicas.\n"
-                + "En esta pestaña los botones de Android se ocultan; desliza hacia arriba desde el borde para verlos."));
         c0.addView(subhead("Salida"));
         outRow = scrollRow(c0);
-        speakerNote = text("Modo bocina: solo es para cosas básicas al momento, como cambiar el tono, robot, teléfono "
-                + "o radio. El eco, la reverberación, el coro, el talkbox y el vocoder se apagan para evitar el pitido. "
-                + "Habla cerca del micrófono y con el volumen a la mitad; si aun así se oye un pitido, la app baja el "
-                + "volumen sola.", 14, AMBER, false);
+        speakerNote = text("Con la bocina solo es para cosas básicas al momento: cambiar el tono, robot, teléfono o radio. "
+                + "El eco, la reverberación, el coro, el talkbox y el vocoder se apagan para evitar el pitido. "
+                + "Habla cerca del micrófono y con el volumen a la mitad; si se oye un pitido, la app baja el volumen sola.",
+                14, AMBER, false);
         speakerNote.setLineSpacing(dp(2), 1f);
         speakerNote.setPadding(dp(12), dp(10), dp(12), dp(10));
         speakerNote.setBackground(rounded(0x22FFC145, dp(12)));
-        c0.addView(speakerNote);
+        LinearLayout.LayoutParams snl = new LinearLayout.LayoutParams(MATCH, WRAP);
+        snl.setMargins(0, dp(8), 0, 0);
+        c0.addView(speakerNote, snl);
         liveBtn = button("● Iniciar en vivo", ACCENT, Color.WHITE, v -> toggleLive());
         c0.addView(wide(liveBtn));
         statusOf[T_LIVE] = text("Detenido", 14, MUTED, false);
         statusOf[T_LIVE].setPadding(0, dp(10), 0, 0);
         c0.addView(statusOf[T_LIVE]);
-        liveModeHead = subhead("Modo");
-        c0.addView(liveModeHead);
-        liveModeRow = scrollRow(c0);
-        liveRecBtn = button("● Grabar lo que suena", FIELD, INK, v -> toggleLiveRec());
-        c0.addView(row(liveRecBtn));
+
+        LinearLayout c2 = card(p, "Efecto");
+        liveFxRow = scrollRow(c2);
+        LinearLayout adv = expander(c2, "Ajustar el efecto");
+        adv.addView(hint("Los cambios se oyen al instante."));
+        String group = "";
+        for (int i = 0; i < LIVE_KEYS.length; i++) {
+            final int k = Params.idx(LIVE_KEYS[i]);
+            liveIdx[i] = k;
+            Params.Def d = Params.DEFS[k];
+            if (!d.group.equals(group)) { group = d.group; adv.addView(subhead(group)); }
+            liveSliders.add(new Slider(adv, d.label, d.unit, d.min, d.max, d.def, d.decimals, offFor(d.key), v -> {
+                liveParams.v[k] = v;
+                if (!suppress && liveFxName != null) { liveFxName = null; refreshLiveFx(); }
+            }));
+        }
+        new Slider(adv, "Volumen", "", 0.3, 2, 1, 2, null, v -> { liveVol = v; pushLive(); });
+        adv.addView(wide(button("↺ Restablecer efecto en vivo", FIELD, INK, v -> applyLiveFx("Normal", new Params()))));
+
+        liveModeCard = card(p, "Talkbox y vocoder en vivo (con audífonos)");
+        liveModeCard.addView(hint("Habla mientras suena un acorde: tu boca le da forma al sintetizador. Cambia de acorde "
+                + "mientras hablas para «cantar»."));
+        liveModeRow = scrollRow(liveModeCard);
+        liveSynthPanel = vertical();
+        liveModeCard.addView(liveSynthPanel);
+        liveSynthPanel.addView(subhead("Acorde"));
+        chordRow = scrollRow(liveSynthPanel);
+        LinearLayout sa = expander(liveSynthPanel, "Ajustes del sintetizador");
+        sa.addView(subhead("Sonido"));
+        liveWaveRow = scrollRow(sa);
+        new Slider(sa, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> { liveTranspose = v; pushLive(); });
+        new Slider(sa, "Ruido para las consonantes", "", 0, 1, 0.15, 2, null, v -> { liveNoise = v; pushLive(); });
+        new Slider(sa, "Detalle de la boca (talkbox)", "", 8, 48, 28, 0, null, v -> { liveOrder = (int) Math.round(v); pushLive(); }) {
+            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
+        };
+        new Slider(sa, "Bandas (vocoder)", "", 8, 32, 20, 0, null, v -> { liveBands = (int) Math.round(v); pushLive(); }) {
+            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
+        };
+
+        LinearLayout c4 = card(p, "Grabar lo que suena");
+        liveRecBtn = button("● Grabar", FIELD, INK, v -> toggleLiveRec());
+        c4.addView(row(liveRecBtn));
         liveWaveV = wave(TEAL);
         liveWaveV.setEmptyText("Aquí aparece lo que grabes en vivo");
-        c0.addView(liveWaveV, waveLp());
-        c0.addView(row(
+        c4.addView(liveWaveV, waveLp());
+        c4.addView(row(
                 button("Guardar WAV", FIELD, INK, v -> {
                     if (liveOut == null || liveOut.length == 0) toast("Primero graba algo en vivo"); else saveWav(liveOut, "VozLab_envivo");
                 }),
@@ -1219,41 +1401,6 @@ public class MainActivity extends Activity {
                     setFxInput(liveOut);
                     showTab(T_FX);
                 })));
-
-        buildMouth(p);
-
-        liveSynthPanel = card(p, "Sintetizador (talkbox y vocoder)");
-        liveSynthPanel.addView(hint("Habla mientras suena el acorde: tu boca le da forma al sintetizador. "
-                + "Cambia de acorde mientras hablas para «cantar»."));
-        liveSynthPanel.addView(subhead("Acorde"));
-        chordRow = scrollRow(liveSynthPanel);
-        liveSynthPanel.addView(subhead("Sonido"));
-        liveWaveRow = scrollRow(liveSynthPanel);
-        new Slider(liveSynthPanel, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> { liveTranspose = v; pushLive(); });
-        new Slider(liveSynthPanel, "Ruido para las consonantes", "", 0, 1, 0.15, 2, null, v -> { liveNoise = v; pushLive(); });
-        new Slider(liveSynthPanel, "Detalle de la boca (talkbox)", "", 8, 48, 28, 0, null, v -> { liveOrder = (int) Math.round(v); pushLive(); }) {
-            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
-        };
-        new Slider(liveSynthPanel, "Bandas (vocoder)", "", 8, 32, 20, 0, null, v -> { liveBands = (int) Math.round(v); pushLive(); }) {
-            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
-        };
-
-        LinearLayout c2 = card(p, "Efecto en vivo");
-        c2.addView(hint("Los cambios se oyen al instante. El timbre, la velocidad y el tono fijo solo existen fuera de vivo."));
-        liveFxRow = scrollRow(c2);
-        String group = "";
-        for (int i = 0; i < LIVE_KEYS.length; i++) {
-            final int k = Params.idx(LIVE_KEYS[i]);
-            liveIdx[i] = k;
-            Params.Def d = Params.DEFS[k];
-            if (!d.group.equals(group)) { group = d.group; c2.addView(subhead(group)); }
-            liveSliders.add(new Slider(c2, d.label, d.unit, d.min, d.max, d.def, d.decimals, offFor(d.key), v -> {
-                liveParams.v[k] = v;
-                if (!suppress && liveFxName != null) { liveFxName = null; refreshLiveFx(); }
-            }));
-        }
-        new Slider(c2, "Volumen", "", 0.3, 2, 1, 2, null, v -> { liveVol = v; pushLive(); });
-        c2.addView(wide(button("↺ Restablecer efecto en vivo", FIELD, INK, v -> applyLiveFx("Normal", new Params()))));
 
         updateLiveUi();
         return p;
@@ -1268,15 +1415,14 @@ public class MainActivity extends Activity {
             if (live != null) { stopLive(); startLive(); } // la salida cambia: hay que reabrir el audio
         });
         speakerNote.setVisibility(liveSpeaker ? View.VISIBLE : View.GONE);
-        liveModeHead.setVisibility(liveSpeaker ? View.GONE : View.VISIBLE);
-        ((View) liveModeRow.getParent()).setVisibility(liveSpeaker ? View.GONE : View.VISIBLE);
-        choice(liveModeRow, new String[]{"Efectos", "Talkbox", "Vocoder"}, liveMode, i -> { liveMode = i; pushLive(); updateLiveUi(); });
+        liveModeCard.setVisibility(liveSpeaker ? View.GONE : View.VISIBLE);
+        choice(liveModeRow, new String[]{"Solo efectos", "Talkbox", "Vocoder"}, liveMode, i -> { liveMode = i; pushLive(); updateLiveUi(); });
         String[] ch = new String[LiveEngine.CHORD_NAMES.length + 1];
         System.arraycopy(LiveEngine.CHORD_NAMES, 0, ch, 0, LiveEngine.CHORD_NAMES.length);
         ch[ch.length - 1] = "Canción del piano roll";
         choice(chordRow, ch, chordIdx, i -> { chordIdx = i; pushLive(); });
         choice(liveWaveRow, new String[]{"Sierra", "Cuadrada", "Coro"}, liveWave, i -> { liveWave = i; pushLive(); });
-        liveSynthPanel.setVisibility(liveMode == 0 || liveSpeaker ? View.GONE : View.VISIBLE);
+        liveSynthPanel.setVisibility(liveMode == 0 ? View.GONE : View.VISIBLE);
         refreshLiveFx();
     }
 
@@ -1400,14 +1546,17 @@ public class MainActivity extends Activity {
     static final int[][] CHORD_OFFS = {{0, 4, 7}, {5, 9, 12}, {7, 11, 14}, {9, 12, 16}};
     static final String[] KEYS_ES = {"Do", "Do#", "Re", "Re#", "Mi", "Fa", "Fa#", "Sol", "Sol#", "La", "La#", "Si"};
 
-    void buildMouth(LinearLayout p) {
-        LinearLayout c = card(p, "Talkbox en la boca (con la bocina)");
-        c.addView(hint("Como el talkbox de verdad: la app toca un sintetizador por la bocina y tu boca le da forma.\n"
-                + "1. Quita los audífonos y sube el volumen a más de la mitad.\n"
-                + "2. Pon la bocina del teléfono (la de abajo) pegada a tus labios, apuntando hacia dentro de la boca.\n"
-                + "3. Mantén pulsada una nota y mueve la boca como si hablaras, pero sin usar la voz. Empieza con "
-                + "«gua-gua-gua» y luego prueba palabras.\n"
-                + "No uses un volumen muy alto: el sonido llega directo a tus oídos."));
+    View buildMouth() {
+        LinearLayout p = page();
+        p.addView(steps("Quita los audífonos y sube el volumen a más de la mitad.",
+                "Pega la bocina del teléfono (la de abajo) a tus labios, apuntando hacia dentro de la boca.",
+                "Mantén pulsada una nota y mueve la boca como si hablaras, pero sin usar la voz. Empieza con «gua-gua-gua»."));
+        TextView warn = hint("No uses un volumen muy alto: el sonido llega directo a tus oídos. En esta pantalla se ocultan "
+                + "los botones de Android; desliza hacia arriba desde el borde para verlos.");
+        warn.setPadding(dp(4), 0, dp(4), dp(10));
+        p.addView(warn);
+
+        LinearLayout c = card(p, "Toca y mueve la boca");
         c.addView(subhead("Notas (mantén pulsado)"));
         LinearLayout r1 = new LinearLayout(this), r2 = new LinearLayout(this), r3 = new LinearLayout(this);
         for (int i = 0; i < 8; i++) addPad(i < 4 ? r1 : r2, SCALE_NAMES[i], new int[]{SCALE[i]});
@@ -1420,29 +1569,30 @@ public class MainActivity extends Activity {
             mouthLatch = on;
             if (!on) { mouth.releaseAll(); paintPads(); }
         }));
-        c.addView(subhead("Sonido"));
-        mouthToneRow = scrollRow(c);
+        c.addView(row(button("■ Silencio", FIELD, INK, v -> { mouth.releaseAll(); paintPads(); })));
+        LinearLayout adv = expander(c, "Sonido y tonalidad");
+        mouthToneRow = scrollRow(adv);
         choice(mouthToneRow, MouthSynth.TONES, mouthTone, i -> { mouthTone = i; mouth.tone = i; });
         mouthKeyLabel = text("", 14, INK, false);
         mouthKeyLabel.setPadding(0, dp(10), 0, 0);
-        c.addView(mouthKeyLabel);
-        c.addView(row(
+        adv.addView(mouthKeyLabel);
+        adv.addView(row(
                 button("▼ Octava", FIELD, INK, v -> { mouthOct = Math.max(-2, mouthOct - 1); mouthRetune(); }),
                 button("▲ Octava", FIELD, INK, v -> { mouthOct = Math.min(2, mouthOct + 1); mouthRetune(); })));
-        c.addView(row(
+        adv.addView(row(
                 button("Tono −", FIELD, INK, v -> { mouthKey = (mouthKey + 11) % 12; mouthRetune(); }),
                 button("Tono +", FIELD, INK, v -> { mouthKey = (mouthKey + 1) % 12; mouthRetune(); })));
-        new Slider(c, "Vibrato", "semitonos", 0, 1, 0.25, 2, v -> v < 0.01, v -> mouth.vibrato = v);
-        new Slider(c, "Volumen", "", 0.2, 1.5, 0.9, 2, null, v -> mouth.volume = v);
-        c.addView(subhead("Grabar el resultado (opcional)"));
-        c.addView(hint("Graba con el micrófono mientras tocas. La app usa el micrófono de arriba si tu teléfono lo permite; "
-                + "para que se oiga mejor, graba con otro teléfono o con audífonos de micrófono cerca de tu boca."));
+        new Slider(adv, "Vibrato", "semitonos", 0, 1, 0.25, 2, v -> v < 0.01, v -> mouth.vibrato = v);
+        new Slider(adv, "Volumen", "", 0.2, 1.5, 0.9, 2, null, v -> mouth.volume = v);
+
+        LinearLayout g = card(p, "Grabar el resultado (opcional)");
+        g.addView(hint("Graba con el micrófono mientras tocas. Se oye mejor si grabas con otro teléfono cerca de tu boca."));
         mouthRecBtn = button("● Grabar", FIELD, INK, v -> toggleMouthRec());
-        c.addView(row(mouthRecBtn, button("■ Silencio", FIELD, INK, v -> { mouth.releaseAll(); paintPads(); })));
+        g.addView(row(mouthRecBtn));
         mouthWave = wave(TEAL);
         mouthWave.setEmptyText("Aquí aparece tu grabación");
-        c.addView(mouthWave, waveLp());
-        c.addView(row(
+        g.addView(mouthWave, waveLp());
+        g.addView(row(
                 button("Guardar WAV", FIELD, INK, v -> {
                     if (mouthOut == null || mouthOut.length == 0) toast("Primero graba algo"); else saveWav(mouthOut, "VozLab_talkbox");
                 }),
@@ -1452,6 +1602,7 @@ public class MainActivity extends Activity {
                     showTab(T_FX);
                 })));
         mouthRetune();
+        return p;
     }
 
     int mouthBase() { return 60 + mouthOct * 12 + mouthKey; }
@@ -1574,7 +1725,7 @@ public class MainActivity extends Activity {
                 + "También puedes importar un audio ya grabado con esas sílabas en el mismo orden, o un .zip con "
                 + "archivos WAV llamados como la sílaba (ma.wav, que.wav…). Graba también sonidos sueltos "
                 + "como s, n, l y r: la app los usa para armar sílabas como «tras» o «con». "
-                + "Tus sílabas sirven para «Mis sílabas» en Hablar y para cantar en Cantar."));
+                + "Tus sílabas se usan en «Texto a voz» y en Más › Cantar con piano roll."));
 
         LinearLayout c1 = card(p, "Grabar sílabas");
         bankTokens = field("", false);
@@ -1847,12 +1998,12 @@ public class MainActivity extends Activity {
                     byte[] b = AudioIO.readAll(in);
                     String s = new String(b, 0, Math.min(b.length, 400_000), StandardCharsets.UTF_8);
                     ui.post(() -> {
-                        loqText.setText(s);
-                        setStatus(T_TALK, "Texto cargado: " + s.length() + " letras"
+                        bookText.setText(s);
+                        setStatus(T_BOOK, "Texto cargado: " + s.length() + " letras"
                                 + (s.length() > 8000 ? ". Se leen las primeras 8000 cada vez." : "."));
                     });
                 } catch (Exception e) {
-                    ui.post(() -> setStatus(T_TALK, "No se pudo abrir el texto: " + e.getMessage()));
+                    ui.post(() -> setStatus(T_BOOK, "No se pudo abrir el texto: " + e.getMessage()));
                 }
             });
         }
@@ -2042,6 +2193,47 @@ public class MainActivity extends Activity {
                 pick.accept(k);
             }, null));
         }
+    }
+
+    /** Sección plegable: los ajustes avanzados quedan escondidos hasta que los abres. */
+    LinearLayout expander(LinearLayout parent, String title) {
+        TextView head = text("▸ " + title, 16, ACCENT, true);
+        head.setPadding(0, dp(16), 0, dp(6));
+        LinearLayout body = vertical();
+        body.setVisibility(View.GONE);
+        head.setOnClickListener(v -> {
+            boolean open = body.getVisibility() != View.VISIBLE;
+            body.setVisibility(open ? View.VISIBLE : View.GONE);
+            head.setText((open ? "▾ " : "▸ ") + title);
+        });
+        parent.addView(head);
+        parent.addView(body);
+        return body;
+    }
+
+    /** Caja «Cómo se usa» con pasos numerados. */
+    View steps(String... s) {
+        LinearLayout c = vertical();
+        c.setPadding(dp(16), dp(14), dp(16), dp(12));
+        c.setBackground(rounded(0xFF20232E, dp(18)));
+        c.addView(text("Cómo se usa", 16, INK, true));
+        for (int i = 0; i < s.length; i++) {
+            LinearLayout r = new LinearLayout(this);
+            r.setPadding(0, dp(8), 0, 0);
+            TextView n = text(String.valueOf(i + 1), 14, Color.WHITE, true);
+            n.setGravity(Gravity.CENTER);
+            n.setBackground(rounded(ACCENT, dp(12)));
+            r.addView(n, new LinearLayout.LayoutParams(dp(24), dp(24)));
+            TextView t = text(s[i], 14, INK, false);
+            t.setLineSpacing(dp(2), 1f);
+            t.setPadding(dp(10), dp(2), 0, 0);
+            r.addView(t, new LinearLayout.LayoutParams(0, WRAP, 1f));
+            c.addView(r);
+        }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        lp.setMargins(0, 0, 0, dp(12));
+        c.setLayoutParams(lp);
+        return c;
     }
 
     LinearLayout page() {
