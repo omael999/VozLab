@@ -139,6 +139,10 @@ public class MainActivity extends Activity {
     EditText bookText;
     WaveView bookWave;
     Slider bPitch, bSpeed;
+    final ArrayList<Slider> bookFxSliders = new ArrayList<>();
+    CheckBox bookReverse;
+    float[] bookRaw;
+    String bookRawKey;
 
     // cantar
     Song song;
@@ -451,6 +455,14 @@ public class MainActivity extends Activity {
                     if (fxIn == null) toast("Primero graba o importa un audio");
                     else player.play(fxIn, null);
                 })));
+        c1.addView(discardRow("el audio", () -> fxIn != null, () -> {
+            fxIn = null;
+            fxOut = null;
+            fxOutParams = null;
+            fxInWave.setData(null);
+            fxOutWave.setData(null);
+            setStatus(T_FX, "Audio descartado. Graba o importa otro.");
+        }));
 
         LinearLayout c2 = card(p, "2 · Elige un efecto");
         c2.addView(hint("Toca un efecto para oírlo al instante. Luego ajústalo abajo."));
@@ -636,6 +648,10 @@ public class MainActivity extends Activity {
             if (loqOut == null) { toast("Primero toca «Hablar»"); return; }
             setFxInput(loqOut);
             showTab(T_FX);
+        }), discardButton("la voz", () -> loqOut != null, () -> {
+            loqOut = null;
+            loqWave.setData(null);
+            setStatus(T_TALK, "Voz descartada.");
         })));
 
         LinearLayout c3 = card(p, "Voz y entonación");
@@ -823,9 +839,39 @@ public class MainActivity extends Activity {
         LinearLayout adv = expander(c2, "Ajustes de la voz");
         bPitch = new Slider(adv, "Tono", "semitonos", -12, 12, 0, 1, null, v -> bookPitch = v);
         bSpeed = new Slider(adv, "Velocidad", "×", 0.5, 2, 1, 2, null, v -> bookSpeed = v);
-        adv.addView(subhead("Efecto sobre la voz"));
-        talkFxRow = scrollRow(adv);
-        adv.addView(wide(button("↺ Restablecer voz", FIELD, INK, v -> resetBook())));
+        adv.addView(wide(button("↺ Restablecer voz y efecto", FIELD, INK, v -> resetBook())));
+
+        LinearLayout cf = card(p, "Efecto de la voz");
+        cf.addView(hint("Toca un efecto para oírlo con esta voz. Ábrelo abajo para ajustarlo igual que en «Efectos»."));
+        talkFxRow = scrollRow(cf);
+        LinearLayout fa = expander(cf, "Ajustar el efecto");
+        fa.addView(hint("Con «Al soltar» activado, oyes cada cambio en cuanto sueltas el control (la voz no se vuelve a "
+                + "generar, solo se le aplica el efecto)."));
+        String group = "";
+        for (int i = 0; i < Params.DEFS.length; i++) {
+            Params.Def d = Params.DEFS[i];
+            if (!d.group.equals(group)) { group = d.group; fa.addView(subhead(group)); }
+            final int k = i;
+            bookFxSliders.add(new Slider(fa, d.label, d.unit, d.min, d.max, d.def, d.decimals, offFor(d.key), v -> {
+                talkFx.v[k] = v;
+                markBookCustom();
+            }));
+        }
+        bookReverse = check("Reproducir al revés", false, (b, on) -> {
+            talkFx.reverse = on;
+            markBookCustom();
+            onSliderReleased();
+        });
+        fa.addView(bookReverse);
+        fa.addView(row(
+                button("★ Guardar como efecto", FIELD, INK, v -> askName("Guardar este efecto", "Por ejemplo: Narrador en cueva", n -> {
+                    putCustom("custom", n, talkFx.toJson());
+                    talkFxName = "★ " + n;
+                    refreshPresets();
+                    refreshTalkFx();
+                    toast("Efecto «" + n + "» guardado (también aparece en «Efectos»)");
+                })),
+                button("↺ Sin efecto", FIELD, INK, v -> setTalkFx("Normal", new Params(), autoBox.isChecked()))));
 
         LinearLayout c3 = card(p, "Resultado");
         bookWave = wave(TEAL);
@@ -842,6 +888,11 @@ public class MainActivity extends Activity {
                     setFxInput(bookOut);
                     showTab(T_FX);
                 })));
+        c3.addView(discardRow("la voz", () -> bookOut != null, () -> {
+            bookOut = null;
+            bookWave.setData(null);
+            setStatus(T_BOOK, "Voz descartada.");
+        }));
         return p;
     }
 
@@ -953,6 +1004,7 @@ public class MainActivity extends Activity {
         }
         currentVoice = name;
         suppress = old;
+        applyTalkFxToSliders();
         refreshVoices();
         refreshTalkFx();
     }
@@ -961,14 +1013,36 @@ public class MainActivity extends Activity {
         talkFxRow.removeAllViews();
         for (Map.Entry<String, Params> e : allEffects().entrySet()) {
             String name = e.getKey();
-            talkFxRow.addView(chip(name, name.equals(talkFxName), v -> {
-                talkFxName = name;
-                talkFx = e.getValue().copy();
-                currentVoice = null;
-                refreshVoices();
-                refreshTalkFx();
-                if (autoBox.isChecked()) speakBook();
-            }, null));
+            talkFxRow.addView(chip(name, name.equals(talkFxName), v -> setTalkFx(name, e.getValue(), autoBox.isChecked()), null));
+        }
+    }
+
+    void setTalkFx(String name, Params p, boolean play) {
+        talkFx = p.copy();
+        talkFxName = name;
+        currentVoice = null;
+        applyTalkFxToSliders();
+        refreshVoices();
+        refreshTalkFx();
+        if (play) speakBook();
+    }
+
+    void applyTalkFxToSliders() {
+        boolean old = suppress;
+        suppress = true;
+        for (int i = 0; i < bookFxSliders.size(); i++) bookFxSliders.get(i).setValue(talkFx.v[i]);
+        bookReverse.setChecked(talkFx.reverse);
+        suppress = old;
+    }
+
+    /** Al mover un control, el efecto deja de ser uno de la lista. */
+    void markBookCustom() {
+        if (suppress) return;
+        if (talkFxName != null || currentVoice != null) {
+            talkFxName = null;
+            currentVoice = null;
+            refreshTalkFx();
+            refreshVoices();
         }
     }
 
@@ -978,12 +1052,7 @@ public class MainActivity extends Activity {
         bPitch.reset();
         bSpeed.reset();
         suppress = old;
-        talkFx = new Params();
-        talkFxName = "Normal";
-        currentVoice = null;
-        refreshVoices();
-        refreshTalkFx();
-        if (autoBox.isChecked()) speakBook();
+        setTalkFx("Normal", new Params(), autoBox.isChecked());
     }
 
     void saveVoiceDialog() {
@@ -1011,15 +1080,22 @@ public class MainActivity extends Activity {
         final Params fx = talkFx.copy();
         final float pitch = (float) Math.pow(2, bookPitch / 12), rate = (float) bookSpeed;
         final String voice = sysVoice;
+        final String key = t + "\u0000" + voice + "\u0000" + pitch + "\u0000" + rate;
+        final float[] cached = key.equals(bookRawKey) ? bookRaw : null;
         final int gen = ++bookGen;
         player.stop();
-        setStatus(T_BOOK, "Generando voz…");
+        setStatus(T_BOOK, cached != null ? "Aplicando efecto…" : "Generando voz…");
         worker.execute(() -> {
             if (gen != bookGen) return;
             try {
-                if (sys == null || !sys.isReady()) throw new IOException("El motor de voz del teléfono no está listo. "
-                        + "Instala «Servicios de voz de Google» desde Play Store.");
-                float[] y = sys.synth(t, voice, pitch, rate, 300);
+                float[] y = cached;
+                if (y == null) {
+                    if (sys == null || !sys.isReady()) throw new IOException("El motor de voz del teléfono no está listo. "
+                            + "Instala «Servicios de voz de Google» desde Play Store.");
+                    y = sys.synth(t, voice, pitch, rate, 300);
+                    final float[] raw = y;
+                    ui.post(() -> { bookRaw = raw; bookRawKey = key; });
+                }
                 if (gen != bookGen) return;
                 if (y.length > 0 && !fx.sameAs(new Params())) y = Dsp.process(y, fx);
                 final float[] out = y;
@@ -1128,6 +1204,11 @@ public class MainActivity extends Activity {
                     setFxInput(singOut);
                     showTab(T_FX);
                 })));
+        c3.addView(discardRow("el canto", () -> singOut != null, () -> {
+            singOut = null;
+            singWave.setData(null);
+            setStatus(T_SING, "Canto descartado.");
+        }));
         LinearLayout ca = expander(c3, "Ajustes de la canción");
         singSliders.add(new Slider(ca, "Tempo", "BPM", 60, 200, 110, 0, null, v -> ss.bpm = (int) Math.round(v)));
         singSliders.add(new Slider(ca, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> ss.transpose = v));
@@ -1388,7 +1469,11 @@ public class MainActivity extends Activity {
 
         LinearLayout c4 = card(p, "Grabar lo que suena");
         liveRecBtn = button("● Grabar", FIELD, INK, v -> toggleLiveRec());
-        c4.addView(row(liveRecBtn));
+        c4.addView(row(liveRecBtn, discardButton("la grabación", () -> liveOut != null && liveOut.length > 0, () -> {
+            liveOut = null;
+            liveWaveV.setData(null);
+            toast("Grabación descartada");
+        })));
         liveWaveV = wave(TEAL);
         liveWaveV.setEmptyText("Aquí aparece lo que grabes en vivo");
         c4.addView(liveWaveV, waveLp());
@@ -1523,7 +1608,7 @@ public class MainActivity extends Activity {
     void finishLiveRec(LiveEngine e) {
         liveOut = e.stopRec();
         liveWaveV.setData(liveOut);
-        liveRecBtn.setText("● Grabar lo que suena");
+        liveRecBtn.setText("● Grabar");
         toast("Grabado: " + secs(liveOut));
     }
 
@@ -1588,7 +1673,11 @@ public class MainActivity extends Activity {
         LinearLayout g = card(p, "Grabar el resultado (opcional)");
         g.addView(hint("Graba con el micrófono mientras tocas. Se oye mejor si grabas con otro teléfono cerca de tu boca."));
         mouthRecBtn = button("● Grabar", FIELD, INK, v -> toggleMouthRec());
-        g.addView(row(mouthRecBtn));
+        g.addView(row(mouthRecBtn, discardButton("la grabación", () -> mouthOut != null && mouthOut.length > 0, () -> {
+            mouthOut = null;
+            mouthWave.setData(null);
+            toast("Grabación descartada");
+        })));
         mouthWave = wave(TEAL);
         mouthWave.setEmptyText("Aquí aparece tu grabación");
         g.addView(mouthWave, waveLp());
@@ -2194,6 +2283,22 @@ public class MainActivity extends Activity {
             }, null));
         }
     }
+
+    interface Has { boolean has(); }
+
+    /** Botón «Descartar» (pide confirmación para no borrar sin querer). */
+    Button discardButton(String what, Has has, Runnable drop) {
+        Button b = button("✕ Descartar", FIELD, RED, v -> {
+            if (!has.has()) { toast("No hay nada que descartar"); return; }
+            confirm("¿Descartar " + what + "? No se podrá recuperar.", () -> {
+                player.stop();
+                drop.run();
+            });
+        });
+        return b;
+    }
+
+    View discardRow(String what, Has has, Runnable drop) { return row(discardButton(what, has, drop)); }
 
     /** Sección plegable: los ajustes avanzados quedan escondidos hasta que los abres. */
     LinearLayout expander(LinearLayout parent, String title) {
