@@ -67,30 +67,39 @@ public final class FormantSynth {
     static float[] voiced(double[] F, double sec, double f0, double amp, boolean trill) {
         int n = (int) (sec * SR);
         float[] src = new float[n];
-        double ph = 0;
+        double ph = 0, prev = 0;
         for (int i = 0; i < n; i++) {
             double f = f0 * (1 - 0.06 * i / n) * (1 + 0.01 * Math.sin(2 * Math.PI * 5 * i / SR));
             ph += f / SR;
             if (ph >= 1) ph -= 1;
-            double g = ph < 0.6 ? Math.sin(Math.PI * ph / 0.6) : 0;
-            src[i] = (float) (g * g - 0.25);
+            // pulso glótico de Rosenberg (apertura 40 %, cierre 16 %)
+            double g;
+            if (ph < 0.4) g = 0.5 * (1 - Math.cos(Math.PI * ph / 0.4));
+            else if (ph < 0.56) g = Math.cos(Math.PI * (ph - 0.4) / 0.32);
+            else g = 0;
+            double d = g - prev; // derivada = radiación de los labios
+            prev = g;
+            src[i] = (float) d;
             if (trill) src[i] *= (float) (0.55 + 0.45 * Math.sin(2 * Math.PI * 25 * i / SR));
         }
-        double[] bw = {80, 100, 130};
+        double[] bw = {70, 90, 120};
         float[] y = src;
         for (int k = 0; k < 3; k++) y = resonate(y, F[k], bw[k]);
+        for (int i = y.length - 1; i > 0; i--) y[i] -= 0.7f * y[i - 1]; // preénfasis: más claridad
         Dsp.normalize(y, (float) (0.8 * amp));
         envelope(y, 0.012);
         return y;
     }
 
+    /** Resonador de Klatt (ganancia 1 en continua). */
     static float[] resonate(float[] x, double f, double bw) {
-        double r = Math.exp(-Math.PI * bw / SR);
-        double a1 = 2 * r * Math.cos(2 * Math.PI * f / SR), a2 = -r * r, g = 1 - r;
+        double C = -Math.exp(-2 * Math.PI * bw / SR);
+        double B = 2 * Math.exp(-Math.PI * bw / SR) * Math.cos(2 * Math.PI * f / SR);
+        double A = 1 - B - C;
         float[] y = new float[x.length];
         double y1 = 0, y2 = 0;
         for (int i = 0; i < x.length; i++) {
-            double v = g * x[i] + a1 * y1 + a2 * y2;
+            double v = A * x[i] + B * y1 + C * y2;
             y2 = y1; y1 = v;
             y[i] = (float) v;
         }

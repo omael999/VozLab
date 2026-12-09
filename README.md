@@ -4,6 +4,10 @@ App Android (Java, sin librerías externas) para:
 
 - **Efectos de voz**: graba o importa un audio y aplícale 19 efectos (ardilla, monstruo, demonio, robot, Dalek, alien, teléfono, radio, megáfono, cueva, bajo el agua, fantasma, locutor, 8 bits, reverso…). Cada efecto es una combinación de 22 controles ajustables y puedes guardar tus propias combinaciones como presets.
 - **Texto a voz con tus sílabas** (estilo Loquendo): grabas sílabas, la app separa el texto en sílabas, busca cada una en tu banco, les da entonación (preguntas, exclamaciones, sílaba tónica) y las une.
+- **Voces del teléfono (audiolibro)**: usa las voces naturales del motor de texto a voz instalado (Google, Samsung…), lee textos largos o archivos .txt y les aplica cualquier efecto.
+- **Voces listas**: narrador, narradora, cuentacuentos, locutor, niño, anciano, gigante, villano, robot, ardilla, fantasma, alien… y puedes guardar las tuyas.
+- **Cantar**: piano roll con dos modos. *Vocaloid* canta la letra con tus sílabas (vibrato, portamento, timbre). *Vocoder* convierte una voz en un sintetizador que toca tus notas o acordes.
+- **Barra fija**: botón para escuchar al momento en cualquier pestaña y opción «Al soltar» para oír cada cambio en cuanto sueltas un control.
 - **Banco de sílabas**: graba tandas («ma me mi mo mu») y la app las corta sola en los silencios; también importa audios ya grabados o un .zip de WAV.
 
 ## Compilar el APK
@@ -20,4 +24,6 @@ Abre la carpeta y pulsa *Build › Build APK(s)*. O en terminal: `./gradlew asse
 - **Cambio de tono sin cambiar velocidad**: TD-PSOLA (detecta cada periodo de la voz y recoloca los granos).
 - **Timbre**: remuestreo antes de PSOLA, así tono y formantes se controlan por separado.
 - **Efectos**: modulación en anillo, distorsión tanh, bitcrusher, filtros biquad, vibrato/coro con línea de retardo modulada, trémolo, eco con realimentación y reverberación tipo Freeverb.
+- **Vocoder**: banco de 8–32 filtros pasabanda; la envolvente de cada banda de la voz controla la misma banda de un sintetizador polifónico (sierra/cuadrada/coro con polyBLEP).
+- **Voz sintética**: pulso glótico de Rosenberg + resonadores de Klatt.
 - **Sílabas**: reglas de silabeo del español, acento prosódico y una clave fonética (ce=se, que=ke, va=ba, ha=a…) para que una grabación sirva a todas las grafías.

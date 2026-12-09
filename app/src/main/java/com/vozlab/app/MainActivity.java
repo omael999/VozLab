@@ -17,16 +17,21 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.speech.tts.TextToSpeech;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
@@ -36,6 +41,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -43,10 +49,12 @@ import org.json.JSONObject;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -54,40 +62,88 @@ import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.function.DoublePredicate;
+import java.util.function.IntConsumer;
 
 public class MainActivity extends Activity {
 
     static final int BG = 0xFF101117, CARD = 0xFF1A1C25, FIELD = 0xFF262935, INK = 0xFFEDEEF3, MUTED = 0xFF9A9FB2,
             ACCENT = 0xFFFF5A36, TEAL = 0xFF2FD3A0, AMBER = 0xFFFFC145, RED = 0xFFFF4D5E, DARK_TEXT = 0xFF06241A;
-    static final int REQ_PERM = 10, REQ_FX_FILE = 11, REQ_CUT_FILE = 12, REQ_ZIP = 13;
+    static final int REQ_PERM = 10, REQ_FX_FILE = 11, REQ_CUT_FILE = 12, REQ_ZIP = 13, REQ_TXT = 14;
+    static final int T_FX = 0, T_TALK = 1, T_SING = 2, T_BANK = 3;
     static final int MATCH = ViewGroup.LayoutParams.MATCH_PARENT, WRAP = ViewGroup.LayoutParams.WRAP_CONTENT;
+    static final String[] PLAY_LABEL = {"▶ Escuchar efecto", "▶ Hablar", "▶ Cantar", "▶ Probar mis sílabas"};
 
     final Handler ui = new Handler(Looper.getMainLooper());
     final ExecutorService worker = Executors.newSingleThreadExecutor();
     final AudioIO.Player player = new AudioIO.Player();
+    final AudioIO.Player preview = new AudioIO.Player();
     final Random rnd = new Random();
     AudioIO.Recorder recorder;
-    int recTarget, pendingTarget;
+    int recTarget, pendingTarget, tab;
     VoiceBank bank;
     SharedPreferences prefs;
-
-    final Params params = new Params();
-    float[] fxIn, fxOut, loqOut;
-    Params fxOutParams;
-    final Loquendo.Settings ls = new Loquendo.Settings();
     boolean suppress;
-    String currentPreset = "Normal";
+    int fxGen, talkGen, singGen, playToken;
 
-    final View[] pages = new View[3];
-    final TextView[] tabs = new TextView[3];
-    WaveView fxInWave, fxOutWave, loqWave;
-    TextView fxStatus, loqSyl, loqSummary, loqStatus, bankStatus, bankHeader;
-    Button fxRecBtn, bankRecBtn;
-    LinearLayout presetRow, bankList;
-    CheckBox reverseBox, loqFx;
-    EditText loqText, bankTokens;
+    // barra fija
+    Button barPlay;
+    CheckBox autoBox;
+    TextView barStatus;
+    final TextView[] statusOf = new TextView[4];
+    final View[] pages = new View[4];
+    final TextView[] tabs = new TextView[4];
+
+    // efectos
+    final Params params = new Params();
+    float[] fxIn, fxOut, loqOut, singOut;
+    Params fxOutParams;
+    String currentPreset = "Normal";
+    WaveView fxInWave, fxOutWave;
+    Button fxRecBtn;
+    LinearLayout presetRow;
+    CheckBox reverseBox;
     final ArrayList<Slider> fxSliders = new ArrayList<>();
+
+    // hablar
+    final Loquendo.Settings ls = new Loquendo.Settings();
+    int engine = Voices.SYSTEM;
+    String sysVoice, currentVoice, talkFxName = "Normal";
+    Params talkFx = new Params();
+    SystemTts sys;
+    final List<android.speech.tts.Voice> sysVoices = new ArrayList<>();
+    Spinner voiceSpin;
+    boolean spinInit;
+    TextView sysInfo, loqSyl, loqSummary;
+    LinearLayout voiceRow, talkFxRow, engineRow, sylPanel, sysPanel;
+    EditText loqText;
+    WaveView loqWave;
+    Slider tPitch, tSpeed, tExpr, tNatural, tGap, tXfade, tMono;
+    CheckBox fallbackBox;
     final Runnable sylUpdater = this::updateSyllables;
+
+    // cantar
+    Song song;
+    final Singer.Settings ss = new Singer.Settings();
+    int singMode, vocSource, lenIdx = 2;
+    static final int[] LENS = {1, 2, 4, 8, 16};
+    PianoRollView roll;
+    PianoRollView.Keys keys;
+    HorizontalScrollView rollScroll;
+    EditText lyricsText;
+    LinearLayout modeRow, lenRow, waveRow, srcRow, vocaloidPanel, vocoderPanel;
+    TextView singHint;
+    WaveView singWave;
+    CheckBox singFx;
+    final ArrayList<Slider> singSliders = new ArrayList<>();
+    boolean playingSong;
+    long songStartMs;
+    final Runnable lyricUpdater = this::computeLyrics;
+
+    // sílabas
+    EditText bankTokens;
+    TextView bankHeader;
+    Button bankRecBtn;
+    LinearLayout bankList;
 
     // ================================================================== ciclo de vida
 
@@ -96,30 +152,33 @@ public class MainActivity extends Activity {
         super.onCreate(state);
         prefs = getSharedPreferences("vozlab", MODE_PRIVATE);
         bank = new VoiceBank(this);
+        song = Song.fromJson(prefs.getString("song", Song.exampleMelody().toJson()));
+        sysVoice = prefs.getString("sysVoice", null);
+        engine = prefs.getInt("engine", Voices.SYSTEM);
         getWindow().setStatusBarColor(BG);
-        getWindow().setNavigationBarColor(BG);
+        getWindow().setNavigationBarColor(CARD);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(BG);
 
         LinearLayout head = vertical();
-        head.setPadding(dp(20), dp(14), dp(20), dp(4));
-        head.addView(text("VozLab", 26, INK, true));
-        head.addView(text("Cambia tu voz y haz que hable con tus propias sílabas", 14, MUTED, false));
+        head.setPadding(dp(20), dp(12), dp(20), dp(2));
+        head.addView(text("VozLab", 24, INK, true));
+        head.addView(text("Efectos, voces, canto y tus propias sílabas", 13, MUTED, false));
         root.addView(head);
 
         LinearLayout tabRow = new LinearLayout(this);
-        tabRow.setPadding(dp(14), dp(8), dp(14), dp(10));
-        String[] names = {"Efectos", "Texto a voz", "Sílabas"};
-        for (int i = 0; i < 3; i++) {
+        tabRow.setPadding(dp(10), dp(8), dp(10), dp(8));
+        String[] names = {"Efectos", "Hablar", "Cantar", "Sílabas"};
+        for (int i = 0; i < 4; i++) {
             final int idx = i;
-            TextView tb = text(names[i], 15, INK, true);
+            TextView tb = text(names[i], 14, INK, true);
             tb.setGravity(Gravity.CENTER);
-            tb.setPadding(dp(6), dp(11), dp(6), dp(11));
+            tb.setPadding(dp(2), dp(10), dp(2), dp(10));
             tb.setOnClickListener(v -> showTab(idx));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WRAP, 1f);
-            lp.setMargins(dp(4), 0, dp(4), 0);
+            lp.setMargins(dp(3), 0, dp(3), 0);
             tabRow.addView(tb, lp);
             tabs[i] = tb;
         }
@@ -129,13 +188,15 @@ public class MainActivity extends Activity {
         sv.setFillViewport(true);
         FrameLayout frame = new FrameLayout(this);
         suppress = true;
-        pages[0] = buildFx();
-        pages[1] = buildLoq();
-        pages[2] = buildBank();
+        pages[T_FX] = buildFx();
+        pages[T_TALK] = buildTalk();
+        pages[T_SING] = buildSing();
+        pages[T_BANK] = buildBank();
         suppress = false;
         for (View p : pages) frame.addView(p);
         sv.addView(frame);
         root.addView(sv, new LinearLayout.LayoutParams(MATCH, 0, 1f));
+        root.addView(buildBar());
 
         if (Build.VERSION.SDK_INT >= 35) {
             root.setOnApplyWindowInsetsListener((v, ins) -> {
@@ -148,28 +209,100 @@ public class MainActivity extends Activity {
 
         applyParamsToSliders();
         refreshPresets();
+        refreshVoices();
+        refreshTalkFx();
+        updateEngineUi();
         refreshBank();
         updateSyllables();
+        computeLyrics();
         showTab(prefs.getInt("tab", 0));
+
+        sysInfo.setText("Cargando las voces del teléfono…");
+        sys = new SystemTts(this, ok -> ui.post(() -> onSysReady(ok)));
     }
 
     @Override
     protected void onDestroy() {
         player.stop();
+        preview.stop();
         if (recorder != null) recorder.stop();
+        if (sys != null) sys.shutdown();
         worker.shutdownNow();
         super.onDestroy();
     }
 
     void showTab(int i) {
-        if (i < 0 || i > 2) i = 0;
-        for (int k = 0; k < 3; k++) {
+        if (i < 0 || i > 3) i = 0;
+        tab = i;
+        for (int k = 0; k < 4; k++) {
             pages[k].setVisibility(k == i ? View.VISIBLE : View.GONE);
             tabs[k].setBackground(rounded(k == i ? ACCENT : FIELD, dp(14)));
             tabs[k].setTextColor(k == i ? Color.WHITE : MUTED);
         }
-        if (i == 1) updateSyllables();
+        barPlay.setText(PLAY_LABEL[i]);
+        barStatus.setText(statusOf[i].getText());
+        if (i == T_TALK) updateSyllables();
         prefs.edit().putInt("tab", i).apply();
+    }
+
+    void setStatus(int t, CharSequence s) {
+        statusOf[t].setText(s);
+        if (t == tab) barStatus.setText(s);
+    }
+
+    // ================================================================== barra fija de abajo
+
+    View buildBar() {
+        LinearLayout bar = vertical();
+        bar.setBackgroundColor(CARD);
+        bar.setPadding(dp(12), dp(6), dp(12), dp(10));
+        barStatus = text("", 12, MUTED, false);
+        barStatus.setSingleLine(true);
+        barStatus.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(barStatus);
+        LinearLayout r = new LinearLayout(this);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        barPlay = button(PLAY_LABEL[0], TEAL, DARK_TEXT, v -> previewCurrent(true));
+        Button stop = button("■", FIELD, INK, v -> stopAll());
+        autoBox = check("Al soltar", prefs.getBoolean("auto", true),
+                (b, on) -> prefs.edit().putBoolean("auto", on).apply());
+        autoBox.setTextSize(13);
+        LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, WRAP, 1f);
+        a.setMargins(0, dp(4), dp(6), 0);
+        LinearLayout.LayoutParams b = new LinearLayout.LayoutParams(dp(56), WRAP);
+        b.setMargins(0, dp(4), dp(6), 0);
+        r.addView(barPlay, a);
+        r.addView(stop, b);
+        r.addView(autoBox, new LinearLayout.LayoutParams(WRAP, WRAP));
+        bar.addView(r);
+        return bar;
+    }
+
+    void stopAll() {
+        player.stop();
+        preview.stop();
+        stopPlayhead();
+    }
+
+    /** Escucha al momento lo que estás configurando en la pestaña actual. */
+    void previewCurrent(boolean explicit) {
+        switch (tab) {
+            case T_FX:
+                if (fxIn == null) {
+                    if (explicit) toast("Primero graba o importa un audio en «1 · Tu voz»");
+                    else setStatus(T_FX, "Graba o importa un audio para oír los cambios.");
+                    return;
+                }
+                renderFx(() -> player.play(fxOut, null));
+                break;
+            case T_TALK: speak(-1); break;
+            case T_SING: sing(); break;
+            default: speak(Voices.SYLLABLES); break;
+        }
+    }
+
+    void onSliderReleased() {
+        if (!suppress && autoBox.isChecked()) previewCurrent(false);
     }
 
     // ================================================================== pestaña Efectos
@@ -182,8 +315,8 @@ public class MainActivity extends Activity {
         fxInWave = wave(MUTED);
         fxInWave.setEmptyText("Todavía no hay audio");
         c1.addView(fxInWave, waveLp());
-        fxStatus = text("", 13, MUTED, false);
-        c1.addView(fxStatus);
+        statusOf[T_FX] = text("", 13, MUTED, false);
+        c1.addView(statusOf[T_FX]);
         fxRecBtn = button("● Grabar", ACCENT, Color.WHITE, v -> toggleRecord(1));
         c1.addView(row(fxRecBtn,
                 button("Importar", FIELD, INK, v -> pick(REQ_FX_FILE)),
@@ -193,81 +326,77 @@ public class MainActivity extends Activity {
                 })));
 
         LinearLayout c2 = card(p, "2 · Elige un efecto");
-        c2.addView(hint("Toca un efecto para oírlo al instante. Luego ajústalo abajo."));
-        HorizontalScrollView hs = new HorizontalScrollView(this);
-        hs.setHorizontalScrollBarEnabled(false);
-        presetRow = new LinearLayout(this);
-        presetRow.setPadding(0, dp(4), 0, dp(4));
-        hs.addView(presetRow);
-        c2.addView(hs);
-        c2.addView(row(
-                button("▶ Escuchar", TEAL, DARK_TEXT, v -> renderFx(() -> player.play(fxOut, null))),
-                button("■ Parar", FIELD, INK, v -> player.stop()),
-                button("Guardar", FIELD, INK, v -> renderFx(() -> saveWav(fxOut, "VozLab_efecto")))));
+        c2.addView(hint("Toca un efecto para oírlo al instante. Mantén pulsado uno tuyo (★) para borrarlo."));
+        presetRow = scrollRow(c2);
         fxOutWave = wave(TEAL);
         fxOutWave.setEmptyText("Aquí aparece tu voz con el efecto");
         c2.addView(fxOutWave, waveLp());
         c2.addView(row(
                 button("★ Guardar mis ajustes", FIELD, INK, v -> savePresetDialog()),
-                button("Restablecer", FIELD, INK, v -> applyPreset("Normal", new Params(), false))));
+                button("Guardar WAV", FIELD, INK, v -> {
+                    if (fxIn == null) toast("Primero graba o importa un audio");
+                    else renderFx(() -> saveWav(fxOut, "VozLab_efecto"));
+                })));
 
         LinearLayout c3 = card(p, "3 · Ajusta a tu gusto");
+        c3.addView(hint("Con «Al soltar» activado (abajo), oyes el cambio en cuanto sueltas cada control."));
         String group = "";
         for (int i = 0; i < Params.DEFS.length; i++) {
             Params.Def d = Params.DEFS[i];
             if (!d.group.equals(group)) { group = d.group; c3.addView(subhead(group)); }
             final int k = i;
-            DoublePredicate off = null;
-            switch (d.key) {
-                case "monoHz": case "ringHz": off = v -> v < 1; break;
-                case "hp": off = v -> v < 20; break;
-                case "lp": off = v -> v >= 19000; break;
-                case "bits": off = v -> v >= 15.5; break;
-                case "hold": off = v -> v < 1.5; break;
-                case "echoMs": off = v -> v < 1; break;
-                default: break;
-            }
-            fxSliders.add(new Slider(c3, d.label, d.unit, d.min, d.max, d.def, d.decimals, off, v -> {
+            fxSliders.add(new Slider(c3, d.label, d.unit, d.min, d.max, d.def, d.decimals, offFor(d.key), v -> {
                 params.v[k] = v;
                 markCustom();
             }));
         }
-        reverseBox = check("Reproducir al revés", false, (b, on) -> { params.reverse = on; markCustom(); });
+        reverseBox = check("Reproducir al revés", false, (b, on) -> {
+            params.reverse = on;
+            markCustom();
+            onSliderReleased();
+        });
         c3.addView(reverseBox);
+        c3.addView(wide(button("↺ Restablecer todos los ajustes", FIELD, INK,
+                v -> applyPreset("Normal", new Params(), autoBox.isChecked()))));
         return p;
+    }
+
+    static DoublePredicate offFor(String key) {
+        switch (key) {
+            case "monoHz": case "ringHz": case "echoMs": return v -> v < 1;
+            case "hp": return v -> v < 20;
+            case "lp": return v -> v >= 19000;
+            case "bits": return v -> v >= 15.5;
+            case "hold": return v -> v < 1.5;
+            default: return null;
+        }
+    }
+
+    Map<String, Params> allEffects() {
+        Map<String, Params> m = new LinkedHashMap<>(Params.builtIns());
+        JSONObject c = customs("custom");
+        for (Iterator<String> it = c.keys(); it.hasNext(); ) {
+            String n = it.next();
+            m.put("★ " + n, Params.fromJson(c.optString(n)));
+        }
+        return m;
     }
 
     void refreshPresets() {
         presetRow.removeAllViews();
-        for (Map.Entry<String, Params> e : Params.builtIns().entrySet())
-            presetRow.addView(chip(e.getKey(), e.getKey(), e.getValue(), false));
-        JSONObject c = customs();
-        Iterator<String> it = c.keys();
-        while (it.hasNext()) {
-            String n = it.next();
-            presetRow.addView(chip("★ " + n, n, Params.fromJson(c.optString(n)), true));
+        for (Map.Entry<String, Params> e : allEffects().entrySet()) {
+            String name = e.getKey();
+            boolean custom = name.startsWith("★ ");
+            presetRow.addView(chip(name, name.equals(currentPreset), v -> applyPreset(name, e.getValue(), true),
+                    custom ? v -> {
+                        confirm("¿Borrar el preset «" + name.substring(2) + "»?", () -> {
+                            removeCustom("custom", name.substring(2));
+                            refreshPresets();
+                            refreshTalkFx();
+                        });
+                        return true;
+                    } : null));
         }
-    }
-
-    View chip(String shown, String name, Params pp, boolean custom) {
-        boolean sel = name.equals(currentPreset);
-        TextView t = text(shown, 15, sel ? Color.WHITE : INK, true);
-        t.setPadding(dp(16), dp(11), dp(16), dp(11));
-        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(sel ? ACCENT : FIELD, dp(22)), null));
-        t.setOnClickListener(v -> applyPreset(name, pp, true));
-        if (custom) t.setOnLongClickListener(v -> {
-            confirm("¿Borrar el preset «" + name + "»?", () -> {
-                JSONObject c = customs();
-                c.remove(name);
-                prefs.edit().putString("custom", c.toString()).apply();
-                refreshPresets();
-            });
-            return true;
-        });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
-        lp.setMargins(0, 0, dp(8), 0);
-        t.setLayoutParams(lp);
-        return t;
     }
 
     void applyPreset(String name, Params pp, boolean play) {
@@ -278,15 +407,16 @@ public class MainActivity extends Activity {
         refreshPresets();
         if (play) {
             if (fxIn != null) renderFx(() -> player.play(fxOut, null));
-            else fxStatus.setText("Elegiste «" + name + "». Graba o importa un audio para oírlo.");
+            else setStatus(T_FX, "Elegiste «" + name + "». Graba o importa un audio para oírlo.");
         }
     }
 
     void applyParamsToSliders() {
+        boolean old = suppress;
         suppress = true;
         for (int i = 0; i < fxSliders.size(); i++) fxSliders.get(i).setValue(params.v[i]);
         reverseBox.setChecked(params.reverse);
-        suppress = false;
+        suppress = old;
     }
 
     void markCustom() {
@@ -294,35 +424,14 @@ public class MainActivity extends Activity {
         if (currentPreset != null) { currentPreset = null; refreshPresets(); }
     }
 
-    JSONObject customs() {
-        try { return new JSONObject(prefs.getString("custom", "{}")); } catch (Exception e) { return new JSONObject(); }
-    }
-
     void savePresetDialog() {
-        EditText e = field("", false);
-        e.setHint("Por ejemplo: Mi robot");
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.setPadding(dp(20), dp(8), dp(20), 0);
-        wrap.addView(e);
-        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-                .setTitle("Guardar ajustes como preset")
-                .setView(wrap)
-                .setPositiveButton("Guardar", (d, w) -> {
-                    String n = e.getText().toString().trim();
-                    if (n.isEmpty()) return;
-                    try {
-                        JSONObject c = customs();
-                        c.put(n, params.toJson());
-                        prefs.edit().putString("custom", c.toString()).apply();
-                        currentPreset = n;
-                        refreshPresets();
-                        toast("Preset «" + n + "» guardado");
-                    } catch (Exception ex) {
-                        toast("No se pudo guardar el preset");
-                    }
-                })
-                .setNegativeButton("Cancelar", null)
-                .show();
+        askName("Guardar ajustes como efecto", "Por ejemplo: Mi robot", n -> {
+            putCustom("custom", n, params.toJson());
+            currentPreset = "★ " + n;
+            refreshPresets();
+            refreshTalkFx();
+            toast("Efecto «" + n + "» guardado");
+        });
     }
 
     void renderFx(Runnable then) {
@@ -330,15 +439,17 @@ public class MainActivity extends Activity {
         if (fxOut != null && params.sameAs(fxOutParams)) { then.run(); return; }
         final Params p = params.copy();
         final float[] in = fxIn;
-        fxStatus.setText("Procesando…");
+        final int gen = ++fxGen;
+        setStatus(T_FX, "Procesando…");
         worker.execute(() -> {
+            if (gen != fxGen) return;
             float[] y = Dsp.process(in, p);
             ui.post(() -> {
-                if (in != fxIn) return;
+                if (gen != fxGen || in != fxIn) return;
                 fxOut = y;
                 fxOutParams = p;
                 fxOutWave.setData(y);
-                fxStatus.setText("Original " + secs(in) + " · con efecto " + secs(y));
+                setStatus(T_FX, "Original " + secs(in) + " · con efecto " + secs(y));
                 then.run();
             });
         });
@@ -350,72 +461,268 @@ public class MainActivity extends Activity {
         fxOutParams = null;
         fxInWave.setData(x);
         fxOutWave.setData(null);
-        fxStatus.setText("Audio listo: " + secs(x) + ". Toca un efecto.");
+        setStatus(T_FX, "Audio listo: " + secs(x) + ". Toca un efecto.");
     }
 
-    // ================================================================== pestaña Texto a voz
+    // ================================================================== pestaña Hablar
 
-    View buildLoq() {
+    View buildTalk() {
         LinearLayout p = page();
 
-        LinearLayout c1 = card(p, "Escribe lo que va a decir");
-        loqText = field(prefs.getString("text", "Hola, soy tu nueva voz. ¿Me escuchas bien?"), true);
-        loqText.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
-            @Override public void afterTextChanged(Editable s) {
-                ui.removeCallbacks(sylUpdater);
-                ui.postDelayed(sylUpdater, 350);
-            }
-        });
+        LinearLayout c0 = card(p, "Voces listas");
+        c0.addView(hint("Toca una voz para oírla al instante con tu texto. Las tuyas llevan ★ (mantén pulsada para borrar)."));
+        voiceRow = scrollRow(c0);
+        c0.addView(row(button("★ Guardar esta voz", FIELD, INK, v -> saveVoiceDialog())));
+
+        LinearLayout c1 = card(p, "Texto");
+        loqText = field(prefs.getString("text", "Hola, soy tu nueva voz. ¿Me escuchas bien? Puedo leerte cuentos, libros y lo que quieras."), true);
+        loqText.addTextChangedListener(watcher(() -> { ui.removeCallbacks(sylUpdater); ui.postDelayed(sylUpdater, 350); }));
         c1.addView(loqText);
+        c1.addView(row(
+                button("Abrir .txt", FIELD, INK, v -> pick(REQ_TXT)),
+                button("Borrar", FIELD, INK, v -> loqText.setText(""))));
+
+        LinearLayout c2 = card(p, "Motor de voz");
+        engineRow = scrollRow(c2);
+        sysPanel = vertical();
+        sysPanel.addView(hint("Voces naturales del teléfono, como las de un audiolibro. Su calidad depende del motor instalado "
+                + "(por ejemplo, «Servicios de voz de Google»)."));
+        voiceSpin = new Spinner(this);
+        voiceSpin.setBackground(rounded(FIELD, dp(12)));
+        voiceSpin.setPadding(dp(8), dp(10), dp(8), dp(10));
+        sysPanel.addView(voiceSpin, new LinearLayout.LayoutParams(MATCH, WRAP));
+        sysInfo = text("", 13, MUTED, false);
+        sysInfo.setPadding(0, dp(8), 0, 0);
+        sysPanel.addView(sysInfo);
+        sysPanel.addView(row(button("Instalar más voces", FIELD, INK, v -> openTtsSettings())));
+        c2.addView(sysPanel);
+        sylPanel = vertical();
         TextView legend = hint("");
         SpannableStringBuilder lg = new SpannableStringBuilder();
         legendPart(lg, "■ grabada  ", TEAL);
         legendPart(lg, "■ armada con trozos  ", AMBER);
         legendPart(lg, "■ falta (voz sintética)", RED);
         legend.setText(lg);
-        legend.setPadding(0, dp(12), 0, dp(4));
-        c1.addView(legend);
+        sylPanel.addView(legend);
         loqSyl = text("", 18, INK, false);
         loqSyl.setLineSpacing(dp(4), 1f);
-        c1.addView(loqSyl);
+        sylPanel.addView(loqSyl);
         loqSummary = text("", 13, MUTED, false);
         loqSummary.setPadding(0, dp(6), 0, 0);
-        c1.addView(loqSummary);
-        c1.addView(row(button("Grabar las que faltan", FIELD, INK, v -> recordMissing())));
-
-        LinearLayout c2 = card(p, "Hablar");
-        c2.addView(row(
-                button("▶ Hablar", TEAL, DARK_TEXT, v -> speak()),
-                button("■ Parar", FIELD, INK, v -> player.stop()),
-                button("Guardar", FIELD, INK, v -> {
-                    if (loqOut == null) toast("Primero toca «Hablar»");
-                    else saveWav(loqOut, "VozLab_texto");
-                })));
-        loqWave = wave(TEAL);
-        loqWave.setEmptyText("Toca «Hablar»");
-        c2.addView(loqWave, waveLp());
-        loqStatus = text("", 13, MUTED, false);
-        c2.addView(loqStatus);
-        c2.addView(row(button("Mandar a Efectos", FIELD, INK, v -> {
-            if (loqOut == null) { toast("Primero toca «Hablar»"); return; }
-            setFxInput(loqOut);
-            showTab(0);
-        })));
+        sylPanel.addView(loqSummary);
+        sylPanel.addView(row(button("Grabar las que faltan", FIELD, INK, v -> recordMissing())));
+        c2.addView(sylPanel);
 
         LinearLayout c3 = card(p, "Voz y entonación");
-        new Slider(c3, "Tono base", "semitonos", -12, 12, 0, 1, null, v -> ls.pitch = v);
-        new Slider(c3, "Velocidad", "×", 0.5, 2, 1, 2, null, v -> ls.speed = v);
-        new Slider(c3, "Expresividad (sube y baja el tono)", "", 0, 2, 1, 2, null, v -> ls.expr = v);
-        new Slider(c3, "Naturalidad (variación)", "", 0, 1, 0.3, 2, null, v -> ls.natural = v);
-        new Slider(c3, "Pausa entre palabras", "ms", 0, 300, 40, 0, null, v -> ls.wordGapMs = v);
-        new Slider(c3, "Fundido entre sílabas", "ms", 0, 60, 20, 0, null, v -> ls.xfadeMs = v);
-        new Slider(c3, "Tono fijo robótico", "Hz", 0, 300, 0, 0, v -> v < 1, v -> ls.monoHz = v);
-        c3.addView(check("Rellenar con voz sintética las sílabas que falten", true, (b, on) -> ls.synthFallback = on));
-        loqFx = check("Aplicar también el efecto elegido en «Efectos»", false, null);
-        c3.addView(loqFx);
+        tPitch = new Slider(c3, "Tono", "semitonos", -12, 12, 0, 1, null, v -> ls.pitch = v);
+        tSpeed = new Slider(c3, "Velocidad", "×", 0.5, 2, 1, 2, null, v -> ls.speed = v);
+        LinearLayout sylSliders = vertical();
+        c3.addView(sylSliders);
+        tExpr = new Slider(sylSliders, "Expresividad (sube y baja el tono)", "", 0, 2, 1, 2, null, v -> ls.expr = v);
+        tNatural = new Slider(sylSliders, "Naturalidad (variación)", "", 0, 1, 0.3, 2, null, v -> ls.natural = v);
+        tGap = new Slider(sylSliders, "Pausa entre palabras", "ms", 0, 300, 40, 0, null, v -> ls.wordGapMs = v);
+        tXfade = new Slider(sylSliders, "Fundido entre sílabas", "ms", 0, 60, 20, 0, null, v -> ls.xfadeMs = v);
+        tMono = new Slider(sylSliders, "Tono fijo robótico", "Hz", 0, 300, 0, 0, v -> v < 1, v -> ls.monoHz = v);
+        fallbackBox = check("Rellenar con voz sintética las sílabas que falten", true, (b, on) -> ls.synthFallback = on);
+        sylSliders.addView(fallbackBox);
+        sylSliders.setTag("syl");
+        c3.addView(subhead("Efecto sobre la voz"));
+        talkFxRow = scrollRow(c3);
+        c3.addView(wide(button("↺ Restablecer voz", FIELD, INK, v -> resetTalk())));
+
+        LinearLayout c4 = card(p, "Resultado");
+        loqWave = wave(TEAL);
+        loqWave.setEmptyText("Toca «Hablar» abajo");
+        c4.addView(loqWave, waveLp());
+        statusOf[T_TALK] = text("", 13, MUTED, false);
+        c4.addView(statusOf[T_TALK]);
+        c4.addView(row(
+                button("Guardar WAV", FIELD, INK, v -> {
+                    if (loqOut == null) toast("Primero toca «Hablar»"); else saveWav(loqOut, "VozLab_voz");
+                }),
+                button("Mandar a Efectos", FIELD, INK, v -> {
+                    if (loqOut == null) { toast("Primero toca «Hablar»"); return; }
+                    setFxInput(loqOut);
+                    showTab(T_FX);
+                })));
         return p;
+    }
+
+    void updateEngineUi() {
+        choice(engineRow, new String[]{"Voces del teléfono (audiolibro)", "Mis sílabas (estilo Loquendo)"},
+                engine == Voices.SYSTEM ? 0 : 1, i -> {
+                    engine = i == 0 ? Voices.SYSTEM : Voices.SYLLABLES;
+                    prefs.edit().putInt("engine", engine).apply();
+                    currentVoice = null;
+                    refreshVoices();
+                    updateEngineUi();
+                });
+        boolean s = engine == Voices.SYSTEM;
+        sysPanel.setVisibility(s ? View.VISIBLE : View.GONE);
+        sylPanel.setVisibility(s ? View.GONE : View.VISIBLE);
+        View sylSliders = ((View) tExpr.label.getParent());
+        sylSliders.setVisibility(s ? View.GONE : View.VISIBLE);
+    }
+
+    void onSysReady(boolean ok) {
+        if (!ok) {
+            sysInfo.setText("No hay un motor de voz disponible. Instala «Servicios de voz de Google» desde Play Store, "
+                    + "o usa «Mis sílabas».");
+            return;
+        }
+        sysVoices.clear();
+        sysVoices.addAll(sys.voices());
+        ArrayList<String> labels = new ArrayList<>();
+        labels.add("Voz predeterminada del teléfono (español)");
+        int sel = 0, n = 0;
+        String lastLoc = "";
+        for (android.speech.tts.Voice v : sysVoices) {
+            String loc = v.getLocale().toString();
+            n = loc.equals(lastLoc) ? n + 1 : 1;
+            lastLoc = loc;
+            labels.add(SystemTts.describe(v, n));
+            if (v.getName().equals(sysVoice)) sel = labels.size() - 1;
+        }
+        ArrayAdapter<String> ad = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, labels);
+        ad.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinInit = true;
+        voiceSpin.setAdapter(ad);
+        voiceSpin.setSelection(sel);
+        voiceSpin.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(AdapterView<?> a, View v, int pos, long id) {
+                if (spinInit) { spinInit = false; return; }
+                sysVoice = pos == 0 ? null : sysVoices.get(pos - 1).getName();
+                prefs.edit().putString("sysVoice", sysVoice).apply();
+                if (autoBox.isChecked() && tab == T_TALK) speak(-1);
+            }
+            @Override public void onNothingSelected(AdapterView<?> a) { }
+        });
+        int es = 0;
+        for (android.speech.tts.Voice v : sysVoices) if ("es".equals(v.getLocale().getLanguage())) es++;
+        sysInfo.setText(sysVoices.size() + " voces instaladas, " + es + " en español. Prueba varias: "
+                + "las de «alta calidad» suenan como narradores.");
+    }
+
+    void openTtsSettings() {
+        try {
+            startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+        } catch (Exception e) {
+            try {
+                startActivity(new Intent(TextToSpeech.Engine.ACTION_INSTALL_TTS_DATA));
+            } catch (Exception e2) {
+                toast("Busca «Servicios de voz de Google» en Play Store");
+            }
+        }
+    }
+
+    Map<String, Voices.Voice> allVoices() {
+        Map<String, Voices.Voice> m = new LinkedHashMap<>(Voices.builtIns());
+        JSONObject c = customs("voices");
+        for (Iterator<String> it = c.keys(); it.hasNext(); ) {
+            String n = it.next();
+            m.put("★ " + n, Voices.Voice.fromJson(c.optString(n)));
+        }
+        return m;
+    }
+
+    void refreshVoices() {
+        voiceRow.removeAllViews();
+        for (Map.Entry<String, Voices.Voice> e : allVoices().entrySet()) {
+            String name = e.getKey();
+            boolean custom = name.startsWith("★ ");
+            voiceRow.addView(chip(name, name.equals(currentVoice), v -> {
+                applyVoice(name, e.getValue());
+                speak(-1);
+            }, custom ? v -> {
+                confirm("¿Borrar la voz «" + name.substring(2) + "»?", () -> {
+                    removeCustom("voices", name.substring(2));
+                    refreshVoices();
+                });
+                return true;
+            } : null));
+        }
+    }
+
+    void applyVoice(String name, Voices.Voice v) {
+        boolean old = suppress;
+        suppress = true;
+        engine = v.engine;
+        prefs.edit().putInt("engine", engine).apply();
+        tPitch.set(v.pitch);
+        tSpeed.set(v.speed);
+        tExpr.set(v.expr);
+        tNatural.set(v.natural);
+        tMono.set(v.monoHz);
+        if (v.fxJson != null) {
+            talkFx = Params.fromJson(v.fxJson);
+            talkFxName = null;
+        } else {
+            String fn = v.fxName == null ? "Normal" : v.fxName;
+            Params p = allEffects().get(fn);
+            talkFx = p == null ? new Params() : p.copy();
+            talkFxName = p == null ? "Normal" : fn;
+        }
+        if (v.sysVoice != null) {
+            for (int i = 0; i < sysVoices.size(); i++) {
+                if (sysVoices.get(i).getName().equals(v.sysVoice)) {
+                    sysVoice = v.sysVoice;
+                    if (voiceSpin.getSelectedItemPosition() != i + 1) {
+                        spinInit = true;
+                        voiceSpin.setSelection(i + 1);
+                    }
+                    break;
+                }
+            }
+        }
+        currentVoice = name;
+        suppress = old;
+        refreshVoices();
+        refreshTalkFx();
+        updateEngineUi();
+    }
+
+    void refreshTalkFx() {
+        talkFxRow.removeAllViews();
+        for (Map.Entry<String, Params> e : allEffects().entrySet()) {
+            String name = e.getKey();
+            talkFxRow.addView(chip(name, name.equals(talkFxName), v -> {
+                talkFxName = name;
+                talkFx = e.getValue().copy();
+                currentVoice = null;
+                refreshVoices();
+                refreshTalkFx();
+                if (autoBox.isChecked()) speak(-1);
+            }, null));
+        }
+    }
+
+    void resetTalk() {
+        boolean old = suppress;
+        suppress = true;
+        for (Slider s : new Slider[]{tPitch, tSpeed, tExpr, tNatural, tGap, tXfade, tMono}) s.reset();
+        fallbackBox.setChecked(true);
+        suppress = old;
+        talkFx = new Params();
+        talkFxName = "Normal";
+        currentVoice = null;
+        refreshVoices();
+        refreshTalkFx();
+        if (autoBox.isChecked()) speak(-1);
+    }
+
+    void saveVoiceDialog() {
+        askName("Guardar esta voz", "Por ejemplo: Mi narrador", n -> {
+            Voices.Voice v = new Voices.Voice();
+            v.engine = engine;
+            v.pitch = ls.pitch; v.speed = ls.speed; v.expr = ls.expr; v.natural = ls.natural; v.monoHz = ls.monoHz;
+            v.fxName = null;
+            v.fxJson = talkFx.toJson();
+            v.sysVoice = sysVoice;
+            putCustom("voices", n, v.toJson());
+            currentVoice = "★ " + n;
+            refreshVoices();
+            toast("Voz «" + n + "» guardada");
+        });
     }
 
     void legendPart(SpannableStringBuilder sb, String s, int color) {
@@ -428,6 +735,7 @@ public class MainActivity extends Activity {
         if (loqText == null) return;
         String t = loqText.getText().toString();
         prefs.edit().putString("text", t).apply();
+        if (t.length() > 3000) t = t.substring(0, 3000);
         List<Loquendo.Item> items = Loquendo.analyze(t);
         SpannableStringBuilder sb = new SpannableStringBuilder();
         int ok = 0, part = 0, miss = 0;
@@ -459,41 +767,321 @@ public class MainActivity extends Activity {
         int n = 0;
         for (String s : m.values()) { sb.append(s).append(' '); if (++n >= 10) break; }
         bankTokens.setText(sb.toString().trim());
-        bankStatus.setText("Faltan " + m.size() + " sílabas. Empieza por estas " + n
+        setStatus(T_BANK, "Faltan " + m.size() + " sílabas. Empieza por estas " + n
                 + ": toca «Grabar tanda» y dilas en orden, con una pausa entre cada una.");
-        showTab(2);
+        showTab(T_BANK);
     }
 
-    void speak() {
+    /** engineOverride: -1 = el motor elegido. */
+    void speak(int engineOverride) {
         String text = loqText.getText().toString().trim();
-        if (text.isEmpty()) { toast("Escribe algo primero"); return; }
-        final Params p = loqFx.isChecked() ? params.copy() : null;
+        if (text.isEmpty()) { toast("Escribe algo en «Texto» (pestaña Hablar)"); return; }
+        final int eng = engineOverride >= 0 ? engineOverride : engine;
+        final int statusTab = engineOverride >= 0 ? T_BANK : T_TALK;
+        if (text.length() > 8000) text = text.substring(0, 8000);
+        final String t = text;
+        final Params fx = talkFx.copy();
         final Loquendo.Settings s = new Loquendo.Settings();
         s.pitch = ls.pitch; s.speed = ls.speed; s.expr = ls.expr; s.natural = ls.natural;
         s.wordGapMs = ls.wordGapMs; s.xfadeMs = ls.xfadeMs; s.monoHz = ls.monoHz; s.synthFallback = ls.synthFallback;
+        final String voice = sysVoice;
+        final int gen = ++talkGen;
         player.stop();
-        loqStatus.setText("Generando voz…");
+        setStatus(statusTab, "Generando voz…");
         worker.execute(() -> {
+            if (gen != talkGen) return;
             try {
-                List<Loquendo.Item> items = Loquendo.analyze(text);
-                float[] y = Loquendo.render(items, bank, s, rnd,
-                        (d, t) -> ui.post(() -> loqStatus.setText("Generando voz… " + (d * 100 / t) + " %")));
-                if (p != null && y.length > 0) y = Dsp.process(y, p);
+                float[] y;
+                if (eng == Voices.SYSTEM) {
+                    if (sys == null || !sys.isReady()) throw new IOException("El motor de voz del teléfono no está listo. "
+                            + "Instala «Servicios de voz de Google» o elige «Mis sílabas».");
+                    y = sys.synth(t, voice, (float) Math.pow(2, s.pitch / 12), (float) s.speed, 300);
+                } else {
+                    y = Loquendo.render(Loquendo.analyze(t), bank, s, rnd, (d, tot) -> {
+                        if (gen == talkGen) ui.post(() -> setStatus(statusTab, "Generando voz… " + (d * 100 / tot) + " %"));
+                    });
+                }
+                if (gen != talkGen) return;
+                if (y.length > 0 && !fx.sameAs(new Params())) y = Dsp.process(y, fx);
                 final float[] out = y;
                 ui.post(() -> {
+                    if (gen != talkGen) return;
                     if (out.length == 0) {
-                        loqStatus.setText("No hay sílabas grabadas para este texto. Graba algunas o activa la voz sintética.");
+                        setStatus(statusTab, "No hay sílabas grabadas para este texto. Graba algunas o activa la voz sintética.");
                         return;
                     }
                     loqOut = out;
                     loqWave.setData(out);
-                    loqStatus.setText("Listo: " + secs(out));
+                    setStatus(statusTab, "Listo: " + secs(out) + (t.length() >= 8000 ? " (texto recortado a 8000 letras)" : ""));
                     player.play(out, null);
                 });
             } catch (Exception e) {
-                ui.post(() -> loqStatus.setText("Error: " + e.getMessage()));
+                ui.post(() -> setStatus(statusTab, "Error: " + e.getMessage()));
             }
         });
+    }
+
+    // ================================================================== pestaña Cantar
+
+    View buildSing() {
+        LinearLayout p = page();
+
+        LinearLayout c0 = card(p, "Modo");
+        modeRow = scrollRow(c0);
+        singHint = hint("");
+        c0.addView(singHint);
+
+        LinearLayout c1 = card(p, "Piano roll");
+        c1.addView(hint("Toca la cuadrícula para poner una nota y tócala otra vez para quitarla. "
+                + "Mantén pulsada una nota para cambiar su sílaba. Toca las teclas para oírlas."));
+        c1.addView(subhead("Duración de cada nota nueva"));
+        lenRow = scrollRow(c1);
+        LinearLayout area = new LinearLayout(this);
+        area.setBackground(rounded(FIELD, dp(10)));
+        roll = new PianoRollView(this, song, new PianoRollView.Listener() {
+            @Override public void onChanged() { computeLyrics(); }
+            @Override public void onNoteAdded(Song.Note n) { preview.play(Singer.tone(n.pitch), null); }
+            @Override public void onEditNote(Song.Note n) { editNote(n); }
+        });
+        keys = new PianoRollView.Keys(this, roll, pitch -> preview.play(Singer.tone(pitch), null));
+        rollScroll = new HorizontalScrollView(this);
+        rollScroll.addView(roll);
+        area.addView(keys);
+        area.addView(rollScroll, new LinearLayout.LayoutParams(0, WRAP, 1f));
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        alp.setMargins(0, dp(10), 0, 0);
+        c1.addView(area, alp);
+        c1.addView(row(
+                button("▼ Octava", FIELD, INK, v -> shiftOctave(-12)),
+                button("▲ Octava", FIELD, INK, v -> shiftOctave(12))));
+        c1.addView(row(
+                button("+ Compás", FIELD, INK, v -> setBars(song.bars + 1)),
+                button("− Compás", FIELD, INK, v -> setBars(song.bars - 1))));
+        c1.addView(row(
+                button("Ejemplo", FIELD, INK, v -> loadExample()),
+                button("Borrar notas", FIELD, INK, v -> confirm("¿Borrar todas las notas?", () -> {
+                    song.notes.clear();
+                    roll.refresh();
+                    computeLyrics();
+                }))));
+
+        vocaloidPanel = card(p, "Letra (Vocaloid)");
+        vocaloidPanel.addView(hint("Cada sílaba va a una nota, en orden. Canta con tu banco de sílabas; "
+                + "las que falten se cantan con voz sintética."));
+        lyricsText = field(prefs.getString("lyrics", "do re mi fa sol fa mi re do"), true);
+        lyricsText.setMinLines(2);
+        lyricsText.addTextChangedListener(watcher(() -> { ui.removeCallbacks(lyricUpdater); ui.postDelayed(lyricUpdater, 300); }));
+        vocaloidPanel.addView(lyricsText);
+        singSliders.add(new Slider(vocaloidPanel, "Vibrato", "semitonos", 0, 1, 0.35, 2, v -> v < 0.01, v -> ss.vibrato = v));
+        singSliders.add(new Slider(vocaloidPanel, "Portamento (deslizar entre notas)", "ms", 0, 200, 60, 0, v -> v < 1, v -> ss.portaMs = v));
+        singSliders.add(new Slider(vocaloidPanel, "Timbre (formantes)", "×", 0.7, 1.4, 1, 2, null, v -> ss.formant = v));
+
+        vocoderPanel = card(p, "Vocoder");
+        vocoderPanel.addView(hint("Tu voz controla un sintetizador que toca las notas del piano roll. Pon acordes para "
+                + "el clásico sonido robótico musical."));
+        vocoderPanel.addView(subhead("Voz que se robotiza"));
+        srcRow = scrollRow(vocoderPanel);
+        vocoderPanel.addView(subhead("Sonido del sintetizador"));
+        waveRow = scrollRow(vocoderPanel);
+        singSliders.add(new Slider(vocoderPanel, "Bandas (más = más claro)", "", 8, 32, 20, 0, null, v -> ss.bands = (int) Math.round(v)) {
+            @Override void updateLabel() { label.setText(name + ": " + Math.round(value)); }
+        });
+        singSliders.add(new Slider(vocoderPanel, "Ruido para las consonantes", "", 0, 1, 0.25, 2, null, v -> ss.noise = v));
+        singSliders.add(new Slider(vocoderPanel, "Mezclar voz original", "", 0, 0.6, 0, 2, null, v -> ss.dry = v));
+
+        LinearLayout c3 = card(p, "Canción");
+        singSliders.add(new Slider(c3, "Tempo", "BPM", 60, 200, 110, 0, null, v -> ss.bpm = (int) Math.round(v)));
+        singSliders.add(new Slider(c3, "Transponer", "semitonos", -12, 12, 0, 0, null, v -> ss.transpose = v));
+        singFx = check("Aplicar también el efecto elegido en «Efectos»", false, (b, on) -> onSliderReleased());
+        c3.addView(singFx);
+        c3.addView(wide(button("↺ Restablecer ajustes de canto", FIELD, INK, v -> {
+            boolean old = suppress;
+            suppress = true;
+            for (Slider s : singSliders) s.reset();
+            suppress = old;
+            onSliderReleased();
+        })));
+        singWave = wave(TEAL);
+        singWave.setEmptyText("Toca «Cantar» abajo");
+        c3.addView(singWave, waveLp());
+        statusOf[T_SING] = text("", 13, MUTED, false);
+        c3.addView(statusOf[T_SING]);
+        c3.addView(row(
+                button("Guardar WAV", FIELD, INK, v -> {
+                    if (singOut == null) toast("Primero toca «Cantar»"); else saveWav(singOut, "VozLab_canto");
+                }),
+                button("Mandar a Efectos", FIELD, INK, v -> {
+                    if (singOut == null) { toast("Primero toca «Cantar»"); return; }
+                    setFxInput(singOut);
+                    showTab(T_FX);
+                })));
+
+        singMode = prefs.getInt("singMode", 0);
+        updateSingUi();
+        return p;
+    }
+
+    void updateSingUi() {
+        choice(modeRow, new String[]{"Vocaloid: canta con letra", "Vocoder: voz robótica musical"}, singMode, i -> {
+            singMode = i;
+            prefs.edit().putInt("singMode", i).apply();
+            updateSingUi();
+        });
+        choice(lenRow, new String[]{"1/16", "1/8", "1/4", "1/2", "Compás"}, lenIdx, i -> { lenIdx = i; roll.noteLen = LENS[i]; });
+        choice(srcRow, new String[]{"Audio de «Efectos»", "Última voz de «Hablar»"}, vocSource, i -> {
+            vocSource = i;
+            onSliderReleased();
+        });
+        choice(waveRow, new String[]{"Sierra", "Cuadrada", "Coro"}, ss.wave, i -> { ss.wave = i; onSliderReleased(); });
+        roll.noteLen = LENS[lenIdx];
+        roll.mono = singMode == 0;
+        vocaloidPanel.setVisibility(singMode == 0 ? View.VISIBLE : View.GONE);
+        vocoderPanel.setVisibility(singMode == 1 ? View.VISIBLE : View.GONE);
+        singHint.setText(singMode == 0
+                ? "Escribe la letra, dibuja la melodía y la app la canta con tus sílabas (una nota a la vez)."
+                : "Usa una voz grabada (pestaña Efectos) o generada (pestaña Hablar) y la convierte en un sintetizador "
+                + "que canta las notas. Puedes poner acordes.");
+        computeLyrics();
+    }
+
+    void loadExample() {
+        Song ex = singMode == 0 ? Song.exampleMelody() : Song.exampleChords();
+        song.notes.clear();
+        song.notes.addAll(ex.notes);
+        song.bars = ex.bars;
+        if (singMode == 0) lyricsText.setText("do re mi fa sol fa mi re do");
+        roll.low = 48;
+        roll.refresh();
+        keys.invalidate();
+        computeLyrics();
+    }
+
+    void shiftOctave(int d) {
+        roll.low = Math.max(24, Math.min(84, roll.low + d));
+        roll.invalidate();
+        keys.invalidate();
+    }
+
+    void setBars(int b) {
+        if (b < 1 || b > 64) return;
+        song.bars = b;
+        for (Iterator<Song.Note> it = song.notes.iterator(); it.hasNext(); ) {
+            Song.Note n = it.next();
+            if (n.start >= song.steps()) it.remove();
+            else if (n.end() > song.steps()) n.len = song.steps() - n.start;
+        }
+        roll.refresh();
+        computeLyrics();
+    }
+
+    List<String> lyricSyllables() {
+        ArrayList<String> l = new ArrayList<>();
+        for (Loquendo.Item it : Loquendo.analyze(lyricsText.getText().toString())) if (!it.pause) l.add(it.text);
+        return l;
+    }
+
+    /** Asigna la letra a las notas (en orden) y guarda la canción. */
+    void computeLyrics() {
+        if (roll == null || lyricsText == null) return;
+        List<String> syl = lyricSyllables();
+        List<Song.Note> ns = song.sorted();
+        int k = 0;
+        for (Song.Note n : ns) {
+            if (singMode == 1) n.shown = PianoRollView.name(n.pitch);
+            else if (!n.lyric.isEmpty()) n.shown = n.lyric;
+            else n.shown = k < syl.size() ? syl.get(k) : "a";
+            if (n.lyric.isEmpty()) k++;
+        }
+        roll.invalidate();
+        prefs.edit().putString("song", song.toJson()).putString("lyrics", lyricsText.getText().toString()).apply();
+    }
+
+    void editNote(Song.Note n) {
+        EditText e = field(n.lyric, false);
+        e.setHint("Sílaba (vacía = sigue la letra)");
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.addView(e);
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Nota " + PianoRollView.name(n.pitch))
+                .setView(wrap)
+                .setPositiveButton("Guardar", (d, w) -> {
+                    n.lyric = VoiceBank.clean(e.getText().toString());
+                    computeLyrics();
+                })
+                .setNeutralButton("Borrar nota", (d, w) -> {
+                    song.notes.remove(n);
+                    roll.refresh();
+                    computeLyrics();
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    void sing() {
+        if (song.notes.isEmpty() && singMode == 0) { toast("Pon algunas notas en el piano roll o toca «Ejemplo»"); return; }
+        computeLyrics();
+        final ArrayList<String> lyr = new ArrayList<>();
+        for (Song.Note n : song.sorted()) lyr.add(n.shown);
+        final Song copy = Song.fromJson(song.toJson());
+        final Singer.Settings s = new Singer.Settings();
+        s.bpm = ss.bpm; s.bands = ss.bands; s.wave = ss.wave; s.transpose = ss.transpose; s.vibrato = ss.vibrato;
+        s.portaMs = ss.portaMs; s.formant = ss.formant; s.noise = ss.noise; s.dry = ss.dry;
+        final Params fx = singFx.isChecked() ? params.copy() : null;
+        final int mode = singMode;
+        final float[] mod = vocSource == 0 ? fxIn : loqOut;
+        if (mode == 1 && mod == null) {
+            setStatus(T_SING, vocSource == 0 ? "Primero graba o importa una voz en la pestaña Efectos."
+                    : "Primero genera una voz en la pestaña Hablar.");
+            return;
+        }
+        final int gen = ++singGen;
+        stopAll();
+        setStatus(T_SING, mode == 0 ? "Cantando…" : "Aplicando vocoder…");
+        worker.execute(() -> {
+            if (gen != singGen) return;
+            try {
+                float[] y = mode == 0 ? Singer.sing(copy, lyr, bank, s) : Singer.vocode(mod, copy, s);
+                if (gen != singGen) return;
+                if (fx != null && y.length > 0) y = Dsp.process(y, fx);
+                final float[] out = y;
+                ui.post(() -> {
+                    if (gen != singGen) return;
+                    singOut = out;
+                    singWave.setData(out);
+                    setStatus(T_SING, "Listo: " + secs(out));
+                    playSong(out, s.bpm);
+                });
+            } catch (Exception e) {
+                ui.post(() -> setStatus(T_SING, "Error: " + e.getMessage()));
+            }
+        });
+    }
+
+    void playSong(float[] y, int bpm) {
+        final int token = ++playToken;
+        player.play(y, () -> ui.post(() -> { if (token == playToken) stopPlayhead(); }));
+        playingSong = true;
+        songStartMs = SystemClock.uptimeMillis();
+        final double step = Singer.stepSec(bpm);
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (!playingSong || token != playToken) return;
+                double t = (SystemClock.uptimeMillis() - songStartMs) / 1000.0;
+                float pos = (float) ((t / step) % song.steps());
+                roll.playhead = pos;
+                roll.invalidate();
+                int x = (int) (pos * roll.stepW);
+                int w = rollScroll.getWidth();
+                if (x < rollScroll.getScrollX() || x > rollScroll.getScrollX() + w - dp(30)) rollScroll.scrollTo(Math.max(0, x - w / 4), 0);
+                ui.postDelayed(this, 40);
+            }
+        });
+    }
+
+    void stopPlayhead() {
+        playingSong = false;
+        if (roll != null) { roll.playhead = -1; roll.invalidate(); }
     }
 
     // ================================================================== pestaña Sílabas
@@ -507,7 +1095,8 @@ public class MainActivity extends Activity {
                 + "3. Toca «Detener»: la app corta el audio en los silencios y guarda cada sílaba con su nombre.\n\n"
                 + "También puedes importar un audio ya grabado con esas sílabas en el mismo orden, o un .zip con "
                 + "archivos WAV llamados como la sílaba (ma.wav, que.wav…). Graba también sonidos sueltos "
-                + "como s, n, l y r: la app los usa para armar sílabas como «tras» o «con»."));
+                + "como s, n, l y r: la app los usa para armar sílabas como «tras» o «con». "
+                + "Tus sílabas sirven para «Mis sílabas» en Hablar y para cantar en Cantar."));
 
         LinearLayout c1 = card(p, "Grabar sílabas");
         bankTokens = field("", false);
@@ -518,12 +1107,12 @@ public class MainActivity extends Activity {
                 button("Borrar texto", FIELD, INK, v -> bankTokens.setText(""))));
         bankRecBtn = button("● Grabar tanda", ACCENT, Color.WHITE, v -> toggleRecord(2));
         c1.addView(row(bankRecBtn, button("Importar y cortar", FIELD, INK, v -> {
-            if (tokens().isEmpty()) bankStatus.setText("Escribe primero las sílabas que dice el audio, en orden.");
+            if (tokens().isEmpty()) setStatus(T_BANK, "Escribe primero las sílabas que dice el audio, en orden.");
             else pick(REQ_CUT_FILE);
         })));
-        bankStatus = text("", 14, MUTED, false);
-        bankStatus.setPadding(0, dp(10), 0, 0);
-        c1.addView(bankStatus);
+        statusOf[T_BANK] = text("", 14, MUTED, false);
+        statusOf[T_BANK].setPadding(0, dp(10), 0, 0);
+        c1.addView(statusOf[T_BANK]);
 
         LinearLayout c2 = card(p, "Tu banco");
         bankHeader = text("", 14, MUTED, false);
@@ -556,15 +1145,15 @@ public class MainActivity extends Activity {
             sb.append(s).append(' ');
             if (++n >= 10) break;
         }
-        if (n == 0) { bankStatus.setText("Ya tienes grabada toda la lista básica."); return; }
+        if (n == 0) { setStatus(T_BANK, "Ya tienes grabada toda la lista básica."); return; }
         bankTokens.setText(sb.toString().trim());
-        bankStatus.setText("Di estas " + n + " sílabas en orden, con una pausa entre cada una.");
+        setStatus(T_BANK, "Di estas " + n + " sílabas en orden, con una pausa entre cada una.");
     }
 
     void cutIntoBank(float[] x) {
         final List<String> tk = tokens();
-        if (tk.isEmpty()) { bankStatus.setText("Escribe primero las sílabas que vas a decir."); return; }
-        bankStatus.setText("Cortando en sílabas…");
+        if (tk.isEmpty()) { setStatus(T_BANK, "Escribe primero las sílabas que vas a decir."); return; }
+        setStatus(T_BANK, "Cortando en sílabas…");
         worker.execute(() -> {
             String msg;
             boolean done = false;
@@ -584,7 +1173,7 @@ public class MainActivity extends Activity {
             final String m = msg;
             final boolean ok = done;
             ui.post(() -> {
-                bankStatus.setText(m);
+                setStatus(T_BANK, m);
                 if (ok) bankTokens.setText("");
                 refreshBank();
                 updateSyllables();
@@ -638,14 +1227,14 @@ public class MainActivity extends Activity {
 
     void exportZip() {
         if (bank.size() == 0) { toast("El banco está vacío"); return; }
-        bankStatus.setText("Exportando…");
+        setStatus(T_BANK, "Exportando…");
         worker.execute(() -> {
             try {
                 byte[] z = bank.exportZip();
                 AudioIO.Saved s = AudioIO.saveFile(this, "VozLab_banco_" + stamp() + ".zip", "application/zip", z, true);
-                ui.post(() -> { bankStatus.setText(""); savedDialog(s, "application/zip"); });
+                ui.post(() -> { setStatus(T_BANK, ""); savedDialog(s, "application/zip"); });
             } catch (Exception e) {
-                ui.post(() -> bankStatus.setText("No se pudo exportar: " + e.getMessage()));
+                ui.post(() -> setStatus(T_BANK, "No se pudo exportar: " + e.getMessage()));
             }
         });
     }
@@ -655,7 +1244,7 @@ public class MainActivity extends Activity {
     void toggleRecord(int target) {
         if (recorder != null) { stopRecord(); return; }
         if (target == 2 && tokens().isEmpty()) {
-            bankStatus.setText("Escribe primero las sílabas que vas a decir, separadas por espacios (o toca «Lista básica»).");
+            setStatus(T_BANK, "Escribe primero las sílabas que vas a decir, separadas por espacios (o toca «Lista básica»).");
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -675,7 +1264,7 @@ public class MainActivity extends Activity {
     }
 
     void startRecord(int target) {
-        player.stop();
+        stopAll();
         AudioIO.Recorder r = new AudioIO.Recorder();
         if (!r.start(rms -> ui.post(() -> showLevel(rms)))) { toast("No se pudo abrir el micrófono"); return; }
         recorder = r;
@@ -691,7 +1280,7 @@ public class MainActivity extends Activity {
         int bars = (int) Math.max(0, Math.min(12, (db + 60) / 60 * 12));
         StringBuilder m = new StringBuilder("Grabando…  ");
         for (int i = 0; i < 12; i++) m.append(i < bars ? '▮' : '▯');
-        (recTarget == 1 ? fxStatus : bankStatus).setText(m);
+        setStatus(recTarget == 1 ? T_FX : T_BANK, m);
     }
 
     void stopRecord() {
@@ -701,7 +1290,7 @@ public class MainActivity extends Activity {
         Button b = target == 1 ? fxRecBtn : bankRecBtn;
         b.setText(target == 1 ? "● Grabar" : "● Grabar tanda");
         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(ACCENT, dp(14)), null));
-        (target == 1 ? fxStatus : bankStatus).setText("Procesando grabación…");
+        setStatus(target == 1 ? T_FX : T_BANK, "Procesando grabación…");
         worker.execute(() -> {
             float[] x = r.stop();
             if (target == 1) {
@@ -720,6 +1309,8 @@ public class MainActivity extends Activity {
             i.setType("*/*");
             i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/zip", "application/x-zip-compressed",
                     "application/octet-stream"});
+        } else if (req == REQ_TXT) {
+            i.setType("text/*");
         } else {
             i.setType("audio/*");
         }
@@ -732,38 +1323,53 @@ public class MainActivity extends Activity {
         if (res != RESULT_OK || data == null || data.getData() == null) return;
         final Uri u = data.getData();
         if (req == REQ_FX_FILE) {
-            fxStatus.setText("Importando…");
+            setStatus(T_FX, "Importando…");
             worker.execute(() -> {
                 try {
                     float[] x = AudioIO.decode(this, u);
                     ui.post(() -> setFxInput(x));
                 } catch (Exception e) {
-                    ui.post(() -> fxStatus.setText("No se pudo abrir el audio: " + e.getMessage()));
+                    ui.post(() -> setStatus(T_FX, "No se pudo abrir el audio: " + e.getMessage()));
                 }
             });
         } else if (req == REQ_CUT_FILE) {
-            bankStatus.setText("Importando…");
+            setStatus(T_BANK, "Importando…");
             worker.execute(() -> {
                 try {
                     float[] x = AudioIO.decode(this, u);
                     ui.post(() -> cutIntoBank(x));
                 } catch (Exception e) {
-                    ui.post(() -> bankStatus.setText("No se pudo abrir el audio: " + e.getMessage()));
+                    ui.post(() -> setStatus(T_BANK, "No se pudo abrir el audio: " + e.getMessage()));
                 }
             });
         } else if (req == REQ_ZIP) {
-            bankStatus.setText("Importando banco…");
+            setStatus(T_BANK, "Importando banco…");
             worker.execute(() -> {
                 try (InputStream in = getContentResolver().openInputStream(u)) {
                     if (in == null) throw new IOException("archivo vacío");
                     int n = bank.importZip(in);
                     ui.post(() -> {
-                        bankStatus.setText(n == 0 ? "El .zip no tenía archivos WAV válidos." : "Importadas " + n + " grabaciones.");
+                        setStatus(T_BANK, n == 0 ? "El .zip no tenía archivos WAV válidos." : "Importadas " + n + " grabaciones.");
                         refreshBank();
                         updateSyllables();
                     });
                 } catch (Exception e) {
-                    ui.post(() -> bankStatus.setText("No se pudo importar: " + e.getMessage()));
+                    ui.post(() -> setStatus(T_BANK, "No se pudo importar: " + e.getMessage()));
+                }
+            });
+        } else if (req == REQ_TXT) {
+            worker.execute(() -> {
+                try (InputStream in = getContentResolver().openInputStream(u)) {
+                    if (in == null) throw new IOException("archivo vacío");
+                    byte[] b = AudioIO.readAll(in);
+                    String s = new String(b, 0, Math.min(b.length, 400_000), StandardCharsets.UTF_8);
+                    ui.post(() -> {
+                        loqText.setText(s);
+                        setStatus(T_TALK, "Texto cargado: " + s.length() + " letras"
+                                + (s.length() > 8000 ? ". Se leen las primeras 8000 cada vez." : "."));
+                    });
+                } catch (Exception e) {
+                    ui.post(() -> setStatus(T_TALK, "No se pudo abrir el texto: " + e.getMessage()));
                 }
             });
         }
@@ -797,22 +1403,65 @@ public class MainActivity extends Activity {
         b.show();
     }
 
+    // ================================================================== presets guardados
+
+    JSONObject customs(String key) {
+        try { return new JSONObject(prefs.getString(key, "{}")); } catch (Exception e) { return new JSONObject(); }
+    }
+
+    void putCustom(String key, String name, String json) {
+        try {
+            JSONObject c = customs(key);
+            c.put(name, json);
+            prefs.edit().putString(key, c.toString()).apply();
+        } catch (Exception e) {
+            toast("No se pudo guardar");
+        }
+    }
+
+    void removeCustom(String key, String name) {
+        JSONObject c = customs(key);
+        c.remove(name);
+        prefs.edit().putString(key, c.toString()).apply();
+    }
+
+    interface NameCb { void on(String name); }
+
+    void askName(String title, String hint, NameCb cb) {
+        EditText e = field("", false);
+        e.setHint(hint);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(20), dp(8), dp(20), 0);
+        wrap.addView(e);
+        new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle(title)
+                .setView(wrap)
+                .setPositiveButton("Guardar", (d, w) -> {
+                    String n = e.getText().toString().trim().replace("★", "").trim();
+                    if (!n.isEmpty()) cb.on(n);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
     // ================================================================== piezas de interfaz
 
     interface Setter { void set(double v); }
 
-    final class Slider {
+    class Slider {
         final TextView label;
         final SeekBar bar;
         final String name, unit;
-        final double min, max;
+        final double min, max, def;
         final int dec;
         final DoublePredicate off;
+        final Setter setter;
         double value;
 
         Slider(LinearLayout parent, String name, String unit, double min, double max, double def, int dec,
                DoublePredicate off, Setter setter) {
-            this.name = name; this.unit = unit; this.min = min; this.max = max; this.dec = dec; this.off = off;
+            this.name = name; this.unit = unit; this.min = min; this.max = max; this.def = def;
+            this.dec = dec; this.off = off; this.setter = setter;
             label = text("", 14, INK, false);
             label.setPadding(0, dp(10), 0, 0);
             bar = new SeekBar(MainActivity.this);
@@ -828,10 +1477,10 @@ public class MainActivity extends Activity {
                     double q = Math.pow(10, Slider.this.dec);
                     value = Math.round(v * q) / q;
                     updateLabel();
-                    setter.set(value);
+                    Slider.this.setter.set(value);
                 }
                 @Override public void onStartTrackingTouch(SeekBar s) { }
-                @Override public void onStopTrackingTouch(SeekBar s) { }
+                @Override public void onStopTrackingTouch(SeekBar s) { onSliderReleased(); }
             });
             parent.addView(label);
             parent.addView(bar, new LinearLayout.LayoutParams(MATCH, WRAP));
@@ -844,6 +1493,13 @@ public class MainActivity extends Activity {
             bar.setProgress((int) Math.round((v - min) / (max - min) * 1000));
             updateLabel();
         }
+
+        void set(double v) {
+            setValue(Math.max(min, Math.min(max, v)));
+            setter.set(value);
+        }
+
+        void reset() { set(def); }
 
         void updateLabel() {
             String s;
@@ -858,9 +1514,51 @@ public class MainActivity extends Activity {
         }
     }
 
+    TextWatcher watcher(Runnable r) {
+        return new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) { }
+            @Override public void afterTextChanged(Editable s) { r.run(); }
+        };
+    }
+
+    LinearLayout scrollRow(LinearLayout parent) {
+        HorizontalScrollView hs = new HorizontalScrollView(this);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout r = new LinearLayout(this);
+        r.setPadding(0, dp(4), 0, dp(4));
+        hs.addView(r);
+        parent.addView(hs);
+        return r;
+    }
+
+    View chip(String shown, boolean sel, View.OnClickListener click, View.OnLongClickListener longClick) {
+        TextView t = text(shown, 15, sel ? Color.WHITE : INK, true);
+        t.setPadding(dp(16), dp(11), dp(16), dp(11));
+        t.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(sel ? ACCENT : FIELD, dp(22)), null));
+        t.setOnClickListener(click);
+        if (longClick != null) t.setOnLongClickListener(longClick);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(WRAP, WRAP);
+        lp.setMargins(0, 0, dp(8), 0);
+        t.setLayoutParams(lp);
+        return t;
+    }
+
+    /** Fila de opciones exclusivas. */
+    void choice(LinearLayout row, String[] labels, int sel, IntConsumer pick) {
+        row.removeAllViews();
+        for (int i = 0; i < labels.length; i++) {
+            final int k = i;
+            row.addView(chip(labels[i], i == sel, v -> {
+                choice(row, labels, k, pick);
+                pick.accept(k);
+            }, null));
+        }
+    }
+
     LinearLayout page() {
         LinearLayout p = vertical();
-        p.setPadding(dp(12), 0, dp(12), dp(40));
+        p.setPadding(dp(12), 0, dp(12), dp(24));
         return p;
     }
 
@@ -901,7 +1599,7 @@ public class MainActivity extends Activity {
 
     TextView subhead(String s) {
         TextView t = text(s, 15, ACCENT, true);
-        t.setPadding(0, dp(18), 0, 0);
+        t.setPadding(0, dp(18), 0, dp(4));
         return t;
     }
 
@@ -916,6 +1614,7 @@ public class MainActivity extends Activity {
         if (multi) {
             e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
             e.setMinLines(3);
+            e.setMaxLines(10);
             e.setGravity(Gravity.TOP | Gravity.START);
         } else {
             e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
@@ -962,6 +1661,13 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    View wide(View v) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        lp.setMargins(0, dp(16), 0, 0);
+        v.setLayoutParams(lp);
+        return v;
+    }
+
     WaveView wave(int color) {
         WaveView w = new WaveView(this, color);
         w.setBackground(rounded(FIELD, dp(12)));
@@ -984,7 +1690,7 @@ public class MainActivity extends Activity {
     void confirm(String msg, Runnable yes) {
         new AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
                 .setMessage(msg)
-                .setPositiveButton("Borrar", (d, w) -> yes.run())
+                .setPositiveButton("Sí", (d, w) -> yes.run())
                 .setNegativeButton("Cancelar", null)
                 .show();
     }

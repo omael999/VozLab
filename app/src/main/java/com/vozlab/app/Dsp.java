@@ -318,6 +318,20 @@ public final class Dsp {
         }
     }
 
+    /** Pasabanda RBJ (ganancia 0 dB en el centro). */
+    static void bandpass(float[] x, double f0, double q) {
+        f0 = Math.min(f0, SR * 0.45);
+        double w0 = 2 * Math.PI * f0 / SR, cs = Math.cos(w0), al = Math.sin(w0) / (2 * q);
+        double a0 = 1 + al, b0 = al / a0, b2 = -al / a0, a1 = -2 * cs / a0, a2 = (1 - al) / a0;
+        double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+        for (int i = 0; i < x.length; i++) {
+            double in = x[i];
+            double out = b0 * in + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = in; y2 = y1; y1 = out;
+            x[i] = (float) out;
+        }
+    }
+
     /** Línea de retardo modulada (vibrato y coro). */
     static float[] modDelay(float[] x, double base, double depth, double rate, double phase) {
         float[] y = new float[x.length];
