@@ -124,12 +124,25 @@ public final class AudioIO {
     public static final class Player {
         private volatile AudioTrack track;
         private volatile boolean stopFlag;
+        private volatile float[] cur;
         private Thread th;
+
+        /** Audio que está sonando ahora, o null. */
+        public float[] current() { return track == null || stopFlag ? null : cur; }
+
+        /** Avance de 0 a 1 del audio que suena. */
+        public float progress() {
+            AudioTrack t = track;
+            float[] c = cur;
+            if (t == null || c == null) return 0;
+            try { return Math.min(1f, t.getPlaybackHeadPosition() / (float) c.length); } catch (Exception e) { return 0; }
+        }
 
         public synchronized void play(final float[] x, final Runnable onEnd) {
             stop();
             if (x == null || x.length == 0) return;
             stopFlag = false;
+            cur = x;
             th = new Thread(() -> {
                 int min = AudioTrack.getMinBufferSize(SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT);
                 AudioTrack t;

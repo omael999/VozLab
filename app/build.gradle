@@ -10,8 +10,9 @@ android {
         applicationId 'com.vozlab.app'
         minSdk 26
         targetSdk 35
-        versionCode 1
-        versionName '1.0'
+        def n = (System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int
+        versionCode n
+        versionName "1.1.$n"
     }
 
     // Clave fija: el flujo de GitHub la descifra si existe el secreto KEYSTORE_PASS.

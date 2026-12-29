@@ -49,7 +49,7 @@ public final class PianoRollView extends View {
         float d = getResources().getDisplayMetrics().density;
         rowH = 22 * d;
         stepW = 26 * d;
-        txt.setColor(0xFFFFFFFF);
+        txt.setColor(0xFF250B04);
         txt.setTextSize(11 * getResources().getDisplayMetrics().scaledDensity);
         txt.setFakeBoldText(true);
         gd = new GestureDetector(c, new GestureDetector.SimpleOnGestureListener() {
@@ -111,15 +111,15 @@ public final class PianoRollView extends View {
         float W = steps * stepW;
         for (int r = 0; r < rows; r++) {
             int p = low + rows - 1 - r;
-            fill.setColor(isBlack(p) ? 0xFF1B1D25 : 0xFF262935);
+            fill.setColor(isBlack(p) ? 0xFF15171C : 0xFF1D2026);
             c.drawRect(0, r * rowH, W, (r + 1) * rowH, fill);
             if (((p % 12) + 12) % 12 == 0) {
-                line.setColor(0xFF3C4050);
+                line.setColor(0xFF3A3F4A);
                 c.drawLine(0, (r + 1) * rowH, W, (r + 1) * rowH, line);
             }
         }
         for (int s = 0; s <= steps; s++) {
-            line.setColor(s % 16 == 0 ? 0xFF6A7088 : s % 4 == 0 ? 0xFF3E4252 : 0xFF2E313C);
+            line.setColor(s % 16 == 0 ? 0xFF5A606E : s % 4 == 0 ? 0xFF343843 : 0xFF262A32);
             line.setStrokeWidth(s % 16 == 0 ? 2 : 1);
             c.drawLine(s * stepW, 0, s * stepW, rows * rowH, line);
         }
@@ -129,7 +129,7 @@ public final class PianoRollView extends View {
             if (n.pitch >= low + rows) { fill.setColor(0x88FF5A36); c.drawRect(n.start * stepW, 0, n.end() * stepW, 4, fill); continue; }
             int r = low + rows - 1 - n.pitch;
             rf.set(n.start * stepW + 1.5f, r * rowH + 1.5f, n.end() * stepW - 1.5f, (r + 1) * rowH - 1.5f);
-            fill.setColor(0xFFFF5A36);
+            fill.setColor(0xFFFF6B47);
             c.drawRoundRect(rf, rad, rad, fill);
             if (n.shown != null && !n.shown.isEmpty()) {
                 c.save();
@@ -139,7 +139,7 @@ public final class PianoRollView extends View {
             }
         }
         if (playhead >= 0) {
-            line.setColor(0xFF2FD3A0);
+            line.setColor(0xFFF1F2F5);
             line.setStrokeWidth(3);
             c.drawLine(playhead * stepW, 0, playhead * stepW, rows * rowH, line);
         }
