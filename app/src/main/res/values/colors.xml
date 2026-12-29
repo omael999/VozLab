@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_bg">#FF5A36</color>
+    <color name="accent">#FF6B47</color>
+    <color name="bg">#0D0E11</color>
+    <color name="surface">#16181D</color>
+    <color name="ink">#F1F2F5</color>
 </resources>

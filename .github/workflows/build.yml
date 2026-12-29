@@ -53,7 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="v1.0.${{ github.run_number }}"
+          TAG="v1.1.${{ github.run_number }}"
           if [ -f "$RUNNER_TEMP/vozlab.jks" ]; then
             FIRMA="Firmado con la clave fija: se instala encima de la versión anterior."
           else

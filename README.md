@@ -40,3 +40,6 @@ La clave de firma está cifrada en `signing/vozlab.jks.enc`. Agrega en GitHub el
 `KEYSTORE_PASS` (Settings › Secrets and variables › Actions) y cada APK saldrá firmado con
 la misma clave, así se instala encima de la versión anterior sin borrar tus sílabas.
 Sin el secreto, el APK se firma con una clave temporal.
+
+## Créditos
+Tipografía Hanken Grotesk (SIL OFL) e íconos Lucide (ISC). Licencias en `licencias/`.
