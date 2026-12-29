@@ -449,10 +449,12 @@ public class MainActivity extends Activity {
     void showStatus(CharSequence s) {
         // En Sílabas las instrucciones largas ya se leen en la página
         boolean idle = s.length() == 0 || (tab == T_BANK && s.length() > 40);
-        barStatus.setText(idle ? IDLE[tab] : s);
+        CharSequence n = idle ? IDLE[tab] : s;
+        if (!TextUtils.equals(n, barStatus.getText())) barStatus.setText(n);
     }
 
     int barIcon;
+    boolean barHot;
 
     void paintBar() {
         boolean playing = player.current() != null, isLive = tab == T_LIVE;
@@ -460,15 +462,19 @@ public class MainActivity extends Activity {
         boolean busy = !playing && !isLive && recorder == null && st.contains("…")
                 && (st.startsWith("Proc") || st.startsWith("Gener") || st.startsWith("Aplic") || st.startsWith("Import")
                 || st.startsWith("Export") || st.startsWith("Cort") || st.startsWith("Cantando"));
-        int ic = isLive ? (live != null ? R.drawable.ic_stop : R.drawable.ic_mic) : playing ? R.drawable.ic_stop : R.drawable.ic_play;
+        boolean rec = recorder != null;
+        int ic = rec ? R.drawable.ic_stop : isLive ? (live != null ? R.drawable.ic_stop : R.drawable.ic_mic) : playing ? R.drawable.ic_stop : R.drawable.ic_play;
         if (ic != barIcon) { barIcon = ic; barPlay.setImageResource(ic); }
-        String title = isLive ? liveLabel() : playing ? "Detener" : PLAY_LABEL[tab];
+        boolean hot = rec || live != null;
+        if (hot != barHot) { barHot = hot; barPlay.setBackground(ripple(hot ? RED : ACCENT, dp(26))); }
+        String title = rec ? "Detener grabación" : isLive ? liveLabel() : playing ? "Detener" : PLAY_LABEL[tab];
         if (!title.contentEquals(barTitle.getText())) { barTitle.setText(title); barPlay.setContentDescription(title); }
         int v = busy ? View.VISIBLE : View.INVISIBLE;
         if (barBusy.getVisibility() != v) barBusy.setVisibility(v);
     }
 
     void barTap() {
+        if (recorder != null) { stopRecord(); return; }
         if (tab != T_LIVE && player.current() != null) stopAll();
         else previewCurrent(true);
     }
@@ -1403,7 +1409,7 @@ public class MainActivity extends Activity {
         singHint.setText(singMode == 0
                 ? "Escribe la letra, dibuja la melodía y la app la canta con tus sílabas (una nota a la vez)."
                 : singMode == 1
-                ? "Usa una voz grabada (pestaña Efectos) o generada (pestaña Hablar) y la convierte en un sintetizador "
+                ? "Convierte una voz grabada o generada en un sintetizador "
                 + "que canta las notas. Puedes poner acordes."
                 : "Como el tubo que usaban Roger Troutman o Daft Punk: la forma de tu boca, sacada de la voz, moldea "
                 + "un sintetizador que toca las notas. Suena a guitarra o sinte que habla.");
@@ -1869,7 +1875,8 @@ public class MainActivity extends Activity {
             }
         });
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(64), 1f);
-        lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+        int k = row.getChildCount();
+        lp.setMargins(k == 0 ? 0 : dp(3), dp(3), k == 3 ? 0 : dp(3), dp(3));
         row.addView(t, lp);
     }
 
@@ -2145,11 +2152,13 @@ public class MainActivity extends Activity {
 
     long recStart;
 
+    int secsRec() { return (int) ((SystemClock.uptimeMillis() - recStart) / 1000); }
+
     void showLevel(float rms) {
         if (recorder == null) return;
         if (tab == (recTarget == 1 ? T_FX : T_BANK)) { barLevel.setVisibility(View.VISIBLE); barLevel.set(rms); }
         setStatus(recTarget == 1 ? T_FX : T_BANK,
-                String.format(Locale.US, "Grabando · %.1f s", (SystemClock.uptimeMillis() - recStart) / 1000f));
+                String.format(Locale.US, "Grabando · %d:%02d", secsRec() / 60, secsRec() % 60));
     }
 
     void stopRecord() {
@@ -2444,6 +2453,9 @@ public class MainActivity extends Activity {
         c.addView(icon(iconFor(name), sel ? ACCENT : 0xFFC9CDD6), new LinearLayout.LayoutParams(dp(24), dp(24)));
         TextView t = text(name.startsWith("★ ") ? name.substring(2) : name.replace("8 bits", "8\u00A0bits"), 12, sel ? INK : 0xFFC9CDD6, true);
         t.setGravity(Gravity.CENTER);
+        // En fichas pequeñas la letra crece con el ajuste del teléfono solo hasta donde cabe
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX,
+                Math.min(12 * getResources().getDisplayMetrics().scaledDensity, dp(12.5f)));
         t.setMaxLines(2);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setPadding(0, dp(5), 0, 0);
@@ -2707,9 +2719,9 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setTextColor(fg);
         b.setTextSize(15);
-        b.setSingleLine(true);
-        b.setEllipsize(TextUtils.TruncateAt.END);
+        b.setMaxLines(1);
         b.setTypeface(fontBold);
+        b.setAutoSizeTextTypeUniformWithConfiguration(10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         b.setBackground(ripple(bg, dp(14)));
         b.setStateListAnimator(null);
         b.setMinHeight(dp(50));
@@ -2722,7 +2734,7 @@ public class MainActivity extends Activity {
     LinearLayout row(View... vs) {
         LinearLayout r = new LinearLayout(this);
         for (View v : vs) {
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, WRAP, 1f);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, v instanceof Button ? dp(50) : WRAP, 1f);
             lp.setMargins(v == vs[0] ? 0 : dp(4), dp(8), v == vs[vs.length - 1] ? 0 : dp(4), 0);
             r.addView(v, lp);
         }
@@ -2730,7 +2742,7 @@ public class MainActivity extends Activity {
     }
 
     View wide(View v) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, WRAP);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(MATCH, v instanceof Button ? dp(50) : WRAP);
         lp.setMargins(0, dp(16), 0, 0);
         v.setLayoutParams(lp);
         return v;
