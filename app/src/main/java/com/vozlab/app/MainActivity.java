@@ -442,10 +442,15 @@ public class MainActivity extends Activity {
 
     void setStatus(int t, CharSequence s) {
         statusOf[t].setText(s);
+        if (t == T_BANK) statusOf[t].setVisibility(s.length() == 0 ? View.GONE : View.VISIBLE);
         if (t == tab) showStatus(s);
     }
 
-    void showStatus(CharSequence s) { barStatus.setText(s.length() == 0 ? IDLE[tab] : s); }
+    void showStatus(CharSequence s) {
+        // En Sílabas las instrucciones largas ya se leen en la página
+        boolean idle = s.length() == 0 || (tab == T_BANK && s.length() > 40);
+        barStatus.setText(idle ? IDLE[tab] : s);
+    }
 
     int barIcon;
 
@@ -673,7 +678,7 @@ public class MainActivity extends Activity {
             for (int b = 0; b < cols; b++) {
                 View v = a + b < tiles.size() ? tiles.get(a + b) : new View(this);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(82), 1f);
-                lp.setMargins(dp(3), dp(3), dp(3), dp(3));
+                lp.setMargins(b == 0 ? 0 : dp(3), dp(3), b == cols - 1 ? 0 : dp(3), dp(3));
                 r.addView(v, lp);
             }
             presetRow.addView(r);
@@ -1276,7 +1281,8 @@ public class MainActivity extends Activity {
 
         LinearLayout c1 = card(p, "Piano roll");
         LinearLayout area = new LinearLayout(this);
-        area.setBackground(rounded(FIELD, dp(10)));
+        area.setBackground(rounded(FIELD, dp(14)));
+        area.setClipToOutline(true);
         roll = new PianoRollView(this, song, new PianoRollView.Listener() {
             @Override public void onChanged() { computeLyrics(); }
             @Override public void onNoteAdded(Song.Note n) { preview.play(Singer.tone(n.pitch), null); }
@@ -1376,7 +1382,7 @@ public class MainActivity extends Activity {
     }
 
     void updateSingUi() {
-        choice(modeRow, new String[]{"Vocaloid: canta con letra", "Vocoder: voz robótica musical", "Talkbox: el sinte habla"}, singMode, i -> {
+        choice(modeRow, new String[]{"Vocaloid", "Vocoder", "Talkbox"}, singMode, i -> {
             singMode = i;
             prefs.edit().putInt("singMode", i).apply();
             updateSingUi();
@@ -1552,12 +1558,8 @@ public class MainActivity extends Activity {
         LinearLayout p = page();
         p.addView(steps("Ponte audífonos (o elige «Bocina» para cosas básicas).",
                 "Toca «Iniciar en vivo» y habla.",
-                "Toca un efecto: cambia al instante mientras hablas."));
-        TextView swipe = hint("En esta pantalla se ocultan los botones de Android; desliza hacia arriba desde el borde "
-                + "para verlos.");
-        swipe.setPadding(dp(4), 0, dp(4), dp(10));
-        p.addView(swipe);
-
+                "Toca un efecto: cambia al instante mientras hablas.",
+                "Aquí se ocultan los botones de Android; desliza hacia arriba desde el borde para verlos."));
         LinearLayout c0 = card(p, "¿Por dónde se oye?");
         outRow = scrollRow(c0);
         speakerNote = text("Con la bocina solo es para cosas básicas al momento: cambiar el tono, robot, teléfono o radio. "
@@ -1782,11 +1784,14 @@ public class MainActivity extends Activity {
         LinearLayout p = page();
         p.addView(steps("Quita los audífonos y sube el volumen a más de la mitad.",
                 "Pega la bocina del teléfono (la de abajo) a tus labios, apuntando hacia dentro de la boca.",
-                "Mantén pulsada una nota y mueve la boca como si hablaras, pero sin usar la voz. Empieza con «gua-gua-gua»."));
-        TextView warn = hint("No uses un volumen muy alto: el sonido llega directo a tus oídos. En esta pantalla se ocultan "
-                + "los botones de Android; desliza hacia arriba desde el borde para verlos.");
-        warn.setPadding(dp(4), 0, dp(4), dp(10));
-        p.addView(warn);
+                "Mantén pulsada una nota y mueve la boca como si hablaras, pero sin usar la voz. Empieza con «gua-gua-gua».",
+                "Aquí se ocultan los botones de Android; desliza hacia arriba desde el borde para verlos."));
+        TextView warn = text("No uses un volumen muy alto: el sonido llega directo a tus oídos.", 14, AMBER, false);
+        warn.setPadding(dp(14), dp(10), dp(14), dp(10));
+        warn.setBackground(rounded(0x1FFFC145, dp(14)));
+        LinearLayout.LayoutParams wl = new LinearLayout.LayoutParams(MATCH, WRAP);
+        wl.setMargins(0, 0, 0, dp(12));
+        p.addView(warn, wl);
 
         LinearLayout c = card(p, "Toca y mueve la boca");
         c.addView(subhead("Notas (mantén pulsado)"));
@@ -1964,6 +1969,7 @@ public class MainActivity extends Activity {
         })));
         statusOf[T_BANK] = text("", 14, MUTED, false);
         statusOf[T_BANK].setPadding(0, dp(10), 0, 0);
+        statusOf[T_BANK].setVisibility(View.GONE);
         c1.addView(statusOf[T_BANK]);
 
         LinearLayout c2 = card(p, "Tu banco");
@@ -2436,7 +2442,7 @@ public class MainActivity extends Activity {
         if (sel) g.setStroke(dp(1.5f), ACCENT);
         c.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), g, null));
         c.addView(icon(iconFor(name), sel ? ACCENT : 0xFFC9CDD6), new LinearLayout.LayoutParams(dp(24), dp(24)));
-        TextView t = text(name.startsWith("★ ") ? name.substring(2) : name, 12, sel ? INK : 0xFFC9CDD6, true);
+        TextView t = text(name.startsWith("★ ") ? name.substring(2) : name.replace("8 bits", "8\u00A0bits"), 12, sel ? INK : 0xFFC9CDD6, true);
         t.setGravity(Gravity.CENTER);
         t.setMaxLines(2);
         t.setEllipsize(TextUtils.TruncateAt.END);
