@@ -2733,6 +2733,7 @@ public class MainActivity extends Activity {
 
     LinearLayout row(View... vs) {
         LinearLayout r = new LinearLayout(this);
+        r.setBaselineAligned(false);
         for (View v : vs) {
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, v instanceof Button ? dp(50) : WRAP, 1f);
             lp.setMargins(v == vs[0] ? 0 : dp(4), dp(8), v == vs[vs.length - 1] ? 0 : dp(4), 0);
